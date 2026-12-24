@@ -55,6 +55,8 @@ export class Game {
   /** Seconds on the clock since the first cut. */
   clock = 0
   paused = false
+  /** The menu is showing, over the field seen from the sky. */
+  home = true
   keys = new Set<string>()
   /** Where the pointer is, from -1 to 1 each way. */
   mouse: [number, number] | null = null
@@ -86,6 +88,8 @@ export class Game {
   private dip = 0
   private skyness = 1
   private aside = 1
+  /** Counts landings, so that one called off does not finish later. */
+  private landing = 0
   private lookLag: [number, number] = [0, 0]
   private lastStep = 0
   private grey = 0
@@ -178,7 +182,9 @@ export class Game {
     }
     this.target = -1
     this.setMode('dive')
+    const mine = ++this.landing
     this.later(delay, () => {
+      if (mine !== this.landing) return
       this.sound.whoosh(1.3)
       this.fly(this.groundShot, 1.35, (k) => k * k * (2.2 - 1.2 * k), () => {
         this.dip = 0.42
@@ -206,12 +212,13 @@ export class Game {
   /** Leaves the sky for the spot the player last stood on. */
   dropBack(): boolean {
     const i = cellAt(this.player.pos[0], this.player.pos[2])
-    if (this.mode !== 'sky' || this.board.status !== 'live' || this.board.cells[i] === 'covered') return false
+    if ((this.mode !== 'sky' && this.mode !== 'rise') || this.board.status !== 'live' || this.board.cells[i] === 'covered') return false
     this.land(i, 0, true)
     return true
   }
 
   toSky() {
+    this.landing++
     this.swing = undefined
     this.dropReach()
     if (this.mode === 'sky') return
@@ -485,7 +492,7 @@ export class Game {
     this.lookLag = [this.lookLag[0] * (1 - ease(9)), this.lookLag[1] * (1 - ease(9))]
     const wantSky = this.mode === 'ground' || this.mode === 'dive' ? 0 : 1
     this.skyness += (wantSky - this.skyness) * ease(4)
-    this.aside += ((this.board.status === 'live' ? 0 : 1) - this.aside) * ease(2.5)
+    this.aside += ((this.home || this.board.status === 'won' || this.board.status === 'lost' ? 1 : 0) - this.aside) * ease(2.5)
     this.sound.altitude(this.skyness)
 
     if (this.mode === 'ground' && !this.paused) {

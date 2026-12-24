@@ -9,7 +9,6 @@ import { Touch } from './touch'
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const canvas = $<HTMLCanvasElement>('view')
 const panel = $('panel'), hud = $('hud'), pause = $<HTMLDialogElement>('pause')
-const again = $<HTMLButtonElement>('again')
 
 const store = {
   get: (k: string) => { try { return localStorage.getItem('minesweeper.' + k) } catch { return null } },
@@ -21,11 +20,14 @@ function stop(title: string, message: string) {
   $('title').textContent = title
   $('message').textContent = message
   $('load').hidden = true
+  $('actions').hidden = true
   panel.classList.remove('away')
   document.body.classList.remove('notice')
 }
 
-function say(title: string, message: string, score: [string, string][] = []) {
+type Action = 'play' | 'again' | 'home'
+/** Fills the panel. `actions` are the buttons to show; the first one stands out. */
+function say(title: string, message: string, score: [string, string][], actions: Action[]) {
   $('title').textContent = title
   $('message').textContent = message
   $('score').replaceChildren(...score.map(([label, value]) => {
@@ -35,14 +37,27 @@ function say(title: string, message: string, score: [string, string][] = []) {
     box.append(dt, dd)
     return box
   }))
-  $('score').hidden = !score.length
-  again.hidden = !score.length
-  // The title is a result now, and nobody signs those.
-  $('by').hidden = !!score.length
+  $('score').hidden = false
+  $('actions').hidden = false
+  for (const id of ['play', 'again', 'home'] as const) {
+    $(id).hidden = !actions.includes(id)
+    $(id).classList.toggle('quiet', actions[0] !== id)
+  }
+  // The menu is signed. Results are not.
+  const menu = actions[0] === 'play'
+  for (const id of ['logo', 'by']) $(id).toggleAttribute('hidden', !menu)
+  panel.classList.toggle('menu', menu)
   panel.classList.remove('away')
 }
-const welcome = () =>
-  say('Minesweeper', 'Ten bombs are hidden in the grass. Pick a plot to cut first and drop in. The first cut is always safe.')
+const bestTime = () => Number(store.get('best')) || Infinity
+function showMenu(playing: boolean) {
+  const best = bestTime()
+  $('play').textContent = playing ? 'Continue' : 'Play'
+  say('Minesweeper', playing
+    ? 'Your field is waiting, and the clock is stopped.'
+    : 'Ten bombs are hidden in the grass. Pick a plot to cut first and drop in. The first cut is always safe.',
+  [['Best time', Number.isFinite(best) ? clock(best) : 'none yet']], playing ? ['play', 'again'] : ['play'])
+}
 
 function hints(list: [string, string][]) {
   $('keys').replaceChildren(...list.map(([key, what]) => {
@@ -109,7 +124,7 @@ async function boot() {
   const grounded = () => game.mode === 'ground' || game.mode === 'dive'
   const sync = () => {
     const held = touch || document.pointerLockElement === canvas
-    game.paused = pause.open || (game.mode === 'ground' && !held)
+    game.paused = pause.open || game.home || (game.mode === 'ground' && !held)
     $('prompt').hidden = pause.open || held
     if (game.paused) {
       game.keys.clear()
@@ -135,21 +150,30 @@ async function boot() {
   }
 
   let cuts = 0
+  const ended = () => game.board.status === 'won' || game.board.status === 'lost'
   const onMode = (mode: Mode) => {
-    const live = game.board.status === 'live'
+    // Landing leaves the menu, whichever way it began.
+    if (mode === 'dive' || mode === 'ground') game.home = false
+    if (!game.home && !ended()) panel.classList.add('away')
+    const live = game.board.status === 'live' && !game.home
+    const fresh = game.board.status === 'ready' && !game.home
     hud.classList.toggle('ground', mode === 'ground')
-    hud.classList.toggle('live', live && (mode === 'ground' || mode === 'sky'))
+    hud.classList.toggle('live', (live || fresh) && (mode === 'ground' || mode === 'sky'))
+    hud.classList.toggle('fresh', fresh)
+    hud.classList.toggle('home', game.home)
     $('view-switch').textContent = mode === 'sky' ? 'Land' : 'Sky'
     fingers.reset()
     if (mode === 'ground') {
-      panel.classList.add('away')
       hints(touch
         ? [['Left thumb', 'walk'], ['Right thumb', 'look']]
-        : [['Click', 'cut'], ['Right click', 'flag'], ['W A S D', 'walk'], ['Tab', 'view from the sky']])
+        : [['Click', 'cut'], ['Right click', 'flag'], ['W A S D', 'walk'], ['Tab', 'view from the sky'], ['Esc', 'pause and menu']])
       if (cuts > 6) $('keys').classList.add('faint')
     } else if (mode === 'sky' && live) hints(touch
       ? [['Tap an open plot', 'to land there']]
-      : [['Click an open plot', 'to land there'], ['Tab', 'drop back down']])
+      : [['Click an open plot', 'to land there'], ['Tab', 'drop back down'], ['Esc', 'pause and menu']])
+    else if (mode === 'sky' && fresh) hints(touch
+      ? [['Tap a plot', 'to cut it first']]
+      : [['Click a plot', 'to cut it first'], ['Esc', 'pause and menu']])
     else hints([])
     if (mode === 'thrown' || mode === 'rise') document.exitPointerLock()
     sync()
@@ -158,25 +182,38 @@ async function boot() {
   const game = new Game(renderer, sound, {
     mode: onMode,
     ended(won, seconds) {
-      const best = Number(store.get('best')) || Infinity
+      const best = bestTime()
       if (won && seconds < best) store.set('best', String(seconds))
       const record = won ? Math.min(best, seconds) : best
       const score: [string, string][] = [['Time', clock(seconds)]]
       if (Number.isFinite(record)) score.push(['Best', clock(record)])
-      if (won) say('Field cleared', seconds < best ? 'All ten bombs found, and that is your best time.' : 'All ten bombs found.', score)
-      else say('Boom', 'You cut a plot with a bomb in it.', score)
-      again.focus({ preventScroll: true })
+      if (won) say('Field cleared', seconds < best ? 'All ten bombs found, and that is your best time.' : 'All ten bombs found.', score, ['again', 'home'])
+      else say('Boom', 'You cut a plot with a bomb in it.', score, ['again', 'home'])
+      $('again').focus({ preventScroll: true })
     },
   })
   const fingers = new Touch(game, canvas, $('stick'), () => sensitivity, () => panel.classList.add('away'))
+  /** Straight into a new field, seen from the sky. */
   const regrow = () => {
     game.regrow()
     cuts = 0
-    welcome()
-    hints([])
+    game.home = false
+    game.toSky()
+    onMode(game.mode)
+  }
+  /** Back to the menu. A game in progress waits there. */
+  const goHome = () => {
+    if (ended()) {
+      game.regrow()
+      cuts = 0
+    }
+    game.home = true
+    game.toSky()
+    showMenu(game.board.status === 'live')
+    onMode(game.mode)
   }
 
-  welcome()
+  showMenu(false)
   hud.hidden = false
   canvas.classList.add('ready')
 
@@ -244,7 +281,7 @@ async function boot() {
       else if (game.dropBack()) void lock()
       return
     }
-    if (e.code === 'Escape' && !document.pointerLockElement && game.board.status === 'live') {
+    if (e.code === 'Escape' && !document.pointerLockElement && !game.home && !ended()) {
       e.preventDefault()
       openMenu()
       return
@@ -262,7 +299,18 @@ async function boot() {
   })
 
   // ---- Pause menu and results
-  again.addEventListener('click', regrow)
+  $('again').addEventListener('click', regrow)
+  $('home').addEventListener('click', goHome)
+  $('play').addEventListener('click', () => {
+    if (game.board.status === 'live') {
+      if (game.dropBack()) void lock()
+      return
+    }
+    game.home = false
+    // Cuts the opening flight short.
+    if (game.mode === 'intro') game.pick()
+    onMode(game.mode)
+  })
   $('resume').addEventListener('click', () => pause.close())
   // Covers every way out of the menu: Resume, Escape, or the browser closing it.
   pause.addEventListener('close', () => {
@@ -271,7 +319,10 @@ async function boot() {
   })
   $('restart').addEventListener('click', () => {
     regrow()
-    game.toSky()
+    pause.close()
+  })
+  $('leave').addEventListener('click', () => {
+    goHome()
     pause.close()
   })
   const speed = $<HTMLInputElement>('speed'), qual = $<HTMLSelectElement>('quality'), snd = $<HTMLInputElement>('sound')

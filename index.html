@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="description" content="First-person Minesweeper in head-high grass. You have a scythe. Some of the plots explode." />
     <link rel="icon" href="./assets/icon.svg" />
+    <link rel="apple-touch-icon" href="./assets/touch-icon.png" />
     <title>Minesweeper</title>
   </head>
   <body>
@@ -26,12 +27,24 @@
     </div>
 
     <main id="panel">
-      <h1 id="title">Minesweeper</h1>
+      <div id="brand">
+        <!-- The same mark as assets/icon.svg. -->
+        <svg id="logo" viewBox="7 2 50 61" aria-hidden="true">
+          <mask id="slash"><path fill="#fff" d="M0 0h64v64H0z"/><path d="M17.5 51.5Q38 47.5 50.5 27L54 31Q41 53 17.5 51.5ZM22.6 36.6a10 10 0 0 1 7-6.6l1 3.2a6.8 6.8 0 0 0-4.8 4.4Z"/></mask>
+          <path fill="currentColor" d="M19.4 30.1Q17.7 20.7 11.5 15Q24.6 22.2 25.8 30.1ZM25.3 27.4Q24.8 11.9 24 2.5Q31.9 13.4 31.9 27.4ZM31.6 27.3Q33.5 13.8 43.5 5.5Q40.8 15.3 38.4 27.3ZM37.9 29.8Q40.8 21.5 55.5 16.5Q47.5 23.0 44.1 29.8Z"/>
+          <path fill="currentColor" mask="url(#slash)" d="M16 40a16 16 0 1 0 32 0a16 16 0 1 0 -32 0ZM47.0 43.1L53.2 41.5L53.2 38.5L47.0 36.9ZM40.4 52.8L45.9 56.1L48.1 53.9L44.8 48.4ZM28.9 55.0L30.4 61.2L33.5 61.2L35.1 55.0ZM19.2 48.4L15.9 53.9L18.1 56.1L23.6 52.8ZM17.0 36.9L10.8 38.5L10.8 41.5L17.0 43.1Z"/>
+        </svg>
+        <h1 id="title">Minesweeper</h1>
+      </div>
       <p id="by">by <a href="https://x.com/satriadhikara" target="_blank" rel="noopener">@satriadhikara</a></p>
       <p id="message">Growing the grass…</p>
       <progress id="load" max="1" value="0.05" aria-label="Loading"></progress>
       <dl id="score" hidden></dl>
-      <button id="again" hidden>Grow a new field</button>
+      <div id="actions" hidden>
+        <button id="play">Play</button>
+        <button id="again">Grow a new field</button>
+        <button id="home" class="quiet">Menu</button>
+      </div>
     </main>
 
     <dialog id="pause">
@@ -47,6 +60,7 @@
       </label>
       <label>Sound <input id="sound" type="checkbox" /></label>
       <button id="restart" class="quiet">Grow a new field</button>
+      <button id="leave" class="quiet">Main menu</button>
     </dialog>
 
     <section id="turn">

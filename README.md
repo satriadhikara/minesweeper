@@ -28,7 +28,7 @@ Pick a plot from the sky. The first cut is always safe and opens a clearing, and
 | Right click | Plant or remove a flag |
 | W A S D, Shift | Walk, run |
 | Tab | Rise to the sky, or drop back down. Click any open plot to land there |
-| Esc | Pause and settings |
+| Esc | Pause, settings and the menu |
 
 On a touch screen (phones play in landscape, with rotation lock on or off):
 
@@ -38,7 +38,7 @@ On a touch screen (phones play in landscape, with rotation lock on or off):
 | Left thumb | Walk. Push past the ring to run |
 | Right thumb | Look around |
 | Cut, Flag | Act on the plot at the center dot |
-| Sky, Land, Pause | Rise, drop back down, pause and settings |
+| Sky, Land, Pause | Rise, drop back down, pause, settings and the menu |
 
 Uncut grass blocks your way. Flagged plots can be walked through.
 
