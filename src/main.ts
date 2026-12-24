@@ -22,6 +22,7 @@ function stop(title: string, message: string) {
   $('message').textContent = message
   $('load').hidden = true
   panel.classList.remove('away')
+  document.body.classList.remove('upright')
 }
 
 function say(title: string, message: string, score: [string, string][] = []) {
@@ -54,12 +55,15 @@ function hints(list: [string, string][]) {
 async function boot() {
   // Follows the last thing used, so a tablet with a mouse can switch at any time.
   let touch = matchMedia('(pointer: coarse)').matches
-  // The game is always wide on a phone. Browsers cannot be relied on to lock the
-  // rotation, so the page lies on its side until the phone is turned.
+  // The game is always wide on a phone. An upright one shows a notice to turn it.
+  // With the rotation locked that never helps, so the page can lie on its side instead.
+  let sideways = false
   const upright = matchMedia('(orientation: portrait) and (max-width: 600px)')
   const arrange = () => {
     document.body.classList.toggle('touch', touch)
-    document.body.classList.toggle('turned', touch && upright.matches)
+    if (!upright.matches) sideways = false
+    document.body.classList.toggle('upright', touch && upright.matches && !sideways)
+    document.body.classList.toggle('turned', touch && upright.matches && sideways)
   }
   arrange()
   const load = $<HTMLProgressElement>('load')
@@ -90,8 +94,9 @@ async function boot() {
   const grounded = () => game.mode === 'ground' || game.mode === 'dive'
   const sync = () => {
     const held = touch || document.pointerLockElement === canvas
-    game.paused = pause.open || (game.mode === 'ground' && !held)
-    $('prompt').hidden = pause.open || !game.paused
+    const asking = document.body.classList.contains('upright')
+    game.paused = pause.open || asking || (game.mode === 'ground' && !held)
+    $('prompt').hidden = pause.open || held
     if (game.paused) {
       game.keys.clear()
       fingers.reset()
@@ -172,9 +177,15 @@ async function boot() {
     onMode(game.mode)
   }
   setTouch(touch)
-  upright.addEventListener('change', () => {
+  const turn = () => {
     arrange()
     fingers.reset()
+    sync()
+  }
+  upright.addEventListener('change', turn)
+  $('sideways').addEventListener('click', () => {
+    sideways = true
+    turn()
   })
   addEventListener('pointerdown', follow, true)
   addEventListener('pointermove', follow, true)
