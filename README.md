@@ -1,62 +1,228 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
+  <img src="assets/icon.svg" alt="Minesweeper logo" width="80" height="80" />
 
-# Minesweeper
+  <h1>Minesweeper</h1>
 
-First-person Minesweeper in head-high grass. You have a scythe, and ten of the plots explode.
+  <p>
+    First-person Minesweeper in head-high grass, built from scratch with TypeScript and raw WebGPU.
+  </p>
 
-Written in TypeScript and raw WebGPU, with no engine. The terrain, grass, clouds, props and sounds are all generated in code.
+  <p>
+    <a href="https://minesweeper.satriadhikara.com"><img src="https://img.shields.io/badge/play-live%20demo-1d3a1c?style=flat-square" alt="Live Demo" /></a>
+    <img src="https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
+    <img src="https://img.shields.io/badge/WebGPU-WGSL-005a9c?style=flat-square" alt="WebGPU" />
+    <img src="https://img.shields.io/badge/Bun-1.5-14151a?style=flat-square&logo=bun&logoColor=white" alt="Bun" />
+    <img src="https://img.shields.io/badge/Cloudflare-Workers-f38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" />
+  </p>
 
-## Run it
+  <p>
+    <a href="https://minesweeper.satriadhikara.com">Live Demo</a>
+    ·
+    <a href="https://github.com/satriadhikara/minesweeper/issues">Report Bug</a>
+    ·
+    <a href="https://github.com/satriadhikara/minesweeper/issues">Request Feature</a>
+  </p>
+
+  <img src="docs/screenshots/ground.jpg" alt="Standing in the cleared grass with a scythe, facing numbered signs and red flags" width="100%" />
+</div>
+
+---
+
+## Table of Contents
+
+- [About](#about)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Tech Stack](#tech-stack)
+- [Browser Support](#browser-support)
+- [Getting Started](#getting-started)
+- [Controls](#controls)
+- [Project Structure](#project-structure)
+- [Deployment](#deployment)
+- [Contributing](#contributing)
+- [Acknowledgments](#acknowledgments)
+
+## About
+
+**Minesweeper** reimagines classic 9×9 Minesweeper (10 bombs) as a first-person experience on a coastal clifftop. You start in the sky to pick your opening plot, drop into the clearing with a scythe, and work through head-high grass on foot.
+
+There is no game engine and no external 3D models, textures, or audio files—the terrain, grass, clouds, forest, props, physics, and soundscape are all generated procedurally in code.
+
+## Screenshots
+
+| Pick a plot from the sky | Read the field |
+| --- | --- |
+| ![Main menu over the uncut 9 by 9 field](docs/screenshots/menu.jpg) | ![The field from above, with number signs and flags](docs/screenshots/sky.jpg) |
+
+Hit a bomb and all ten go off:
+
+![A bomb exploding in the grass, throwing sparks, dirt and smoke](docs/screenshots/blast.jpg)
+
+## Features
+
+- **Raw WebGPU Renderer** — Custom WGSL pipelines with HDR rendering, 4× MSAA, shadow mapping, bloom, light shafts, motion blur, shockwave distortion, and ACES tonemapping.
+- **Load-Time World Baking** — Eroded mountains and islands, atmospheric scattering with raymarched volumetric clouds, and 16 procedural tree portraits grown leaf-by-leaf into a texture atlas.
+- **Interactive Grass & Physics** — Instanced grass blades that part around the player, fall in cutting waves, and char around blast craters; Verlet cloth flags, ballistic flag throws, springy poles, and blast-torn number signs.
+- **Procedural Web Audio** — Wind, footsteps, scythe swings, spreading grass cuts, flag planting, reverb-tailed explosions, and victory chords synthesized at runtime.
+- **Desktop & Mobile Input** — Automatic switching between mouse/keyboard and touch controls, forced landscape mode on upright phones (even with rotation lock enabled), a lighter mobile rendering profile, and adaptive resolution scaling.
+- **Quality of Life** — Local best-time tracking, configurable look speed / graphics quality / audio settings, and `prefers-reduced-motion` support.
+
+## Tech Stack
+
+- **Language:** [TypeScript](https://www.typescriptlang.org/)
+- **Graphics:** [WebGPU](https://www.w3.org/TR/webgpu/) & WGSL shaders (zero engine dependencies)
+- **Audio:** Web Audio API (fully synthesized)
+- **Tooling:** [Bun](https://bun.com/) for packages, dev server, bundling, type checking, linting, formatting, and tests
+- **Deployment:** [Cloudflare Workers](https://developers.cloudflare.com/workers/) (`cf`)
+
+## Browser Support
+
+Minesweeper requires **WebGPU** (there is no WebGL fallback).
+
+| Platform | Supported Browsers |
+| --- | --- |
+| Desktop | Current Chrome, Edge, or Safari with WebGPU enabled |
+| iOS | Safari on iOS 26 or later |
+| Android | Current Chrome with WebGPU support |
+
+## Getting Started
+
+### Prerequisites
+
+- [Bun](https://bun.com/) 1.5 or later
+- A WebGPU-capable browser
+
+### Installation
 
 ```sh
-pnpm install
-pnpm dev
+git clone https://github.com/satriadhikara/minesweeper.git
+cd minesweeper
+bun install
 ```
 
-Needs a browser with WebGPU. It plays with a mouse and keyboard, or by touch on phones and tablets. `pnpm build` writes a static site to `.cloudflare/output`. `pnpm test` checks the rules, walking, aiming and physics.
+### Development
 
-`pnpm run deploy` publishes it to Cloudflare Workers, at the domain set in `cloudflare.config.ts`.
+Start the local dev server:
 
-## How to play
+```sh
+bun dev
+```
 
-Pick a plot from the sky. The first cut is always safe and opens a clearing, and you drop into it.
+### Available Scripts
+
+| Command | Description |
+| --- | --- |
+| `bun dev` | Start the development server with hot reloading |
+| `bun run build` | Type-check and build static assets to `dist` |
+| `bun run preview` | Serve the production build locally |
+| `bun test` | Run unit tests (board rules, player movement/aiming, physics) |
+| `bun check` | Type-check the project |
+| `bun lint` | Lint the project |
+| `bun fmt <files>` | Format files with the style in `bunfig.toml` |
+| `bun run deploy` | Type-check, build, and deploy to Cloudflare Workers |
+
+## Controls
+
+Pick any plot from the sky to start—the first cut is always safe and opens a clearing. Uncut grass blocks movement, while open and flagged plots can be walked through.
+
+### Mouse & Keyboard
 
 | Input | Action |
 | --- | --- |
-| Click | Cut the plot you are aiming at |
-| Click a number | Cut all its unflagged neighbors, once it has enough flags around it |
-| Right click | Plant or remove a flag |
-| W A S D, Shift | Walk, run |
-| Tab | Rise to the sky, or drop back down. Click any open plot to land there |
-| Esc | Pause, settings and the menu |
+| `Left Click` | Cut the targeted plot |
+| `Left Click` (on a number) | Chord/sweep all unflagged neighbors once enough flags surround it |
+| `Right Click` | Plant or remove a flag |
+| `W` `A` `S` `D` / `Arrow Keys` | Walk |
+| `Shift` | Run |
+| `Tab` | Switch between ground view and sky view (click any open plot to land there) |
+| `Esc` | Pause, settings (look speed, graphics, sound), new field, and main menu |
 
-On a touch screen (phones play in landscape, with rotation lock on or off):
+### Touch Screens
+
+Phones play in landscape with rotation lock on or off.
 
 | Input | Action |
 | --- | --- |
-| Tap a plot in the sky | Cut it or land on it. Slide before lifting to change plots |
-| Left thumb | Walk. Push past the ring to run |
+| Tap plot in sky | Cut or land on the plot (slide before lifting to change selection) |
+| Left thumb | Move (push past the outer ring to run) |
 | Right thumb | Look around |
-| Cut, Flag | Act on the plot at the center dot |
-| Sky, Land, Pause | Rise, drop back down, pause, settings and the menu |
+| `Cut` / `Flag` | Act on the plot at the center dot (drag to keep aiming) |
+| `Sky` / `Land` / `Pause` | Toggle sky view or open the pause menu and settings |
 
-Uncut grass blocks your way. Flagged plots can be walked through.
+## Project Structure
 
-## Code
+```text
+minesweeper/
+├── assets/
+│   ├── icon.svg               # App icon and menu logo
+│   └── touch-icon.png         # Apple touch icon
+├── docs/screenshots/          # Images used in this README
+├── scripts/
+│   ├── build.ts               # Production build with Bun.build
+│   └── preview.ts             # Static server for the production build
+├── src/
+│   ├── main.ts                # Boot flow, UI panels, pointer lock, settings, and render loop
+│   ├── board.ts               # Pure 9x9 Minesweeper rules (safe first cut, chording, win/loss)
+│   ├── board.test.ts          # Unit tests for board rules
+│   ├── game.ts                # Game modes, camera flights, scythe swings, flags, and blasts
+│   ├── player.ts              # First-person walking, collision, and ray-marched aiming
+│   ├── player.test.ts         # Unit tests for movement, collision, and aiming
+│   ├── touch.ts               # Virtual thumbstick, touch look, and sky plot picking
+│   ├── physics.ts             # Verlet cloth flags, throws, springy poles, and blast-torn signs
+│   ├── physics.test.ts        # Unit tests for flag and sign physics
+│   ├── renderer.ts            # WebGPU setup, load-time baking passes, and frame rendering
+│   ├── mesh.ts                # Procedural geometry (tubes, plaques, SDF surface nets)
+│   ├── terrain.ts             # Clifftop heightfield, noise textures, and polar terrain mesh
+│   ├── effects.ts             # Cut clippings, explosion debris, seeds, pollen, and smoke puffs
+│   ├── audio.ts               # Synthesized Web Audio sound effects and ambient wind
+│   ├── math.ts                # Vector, matrix, camera, and shadow-projection math
+│   ├── files.d.ts             # Types for CSS and WGSL imports
+│   ├── style.css              # HUD, menu, pause dialog, and mobile landscape styles
+│   └── shaders/
+│       ├── common.wgsl        # Shared uniforms, lighting, fog, and noise utilities
+│       ├── land.wgsl          # Baked mountains/islands, erosion, sun shadows, tree placement
+│       ├── skybake.wgsl       # Baked atmospheric scattering and volumetric clouds
+│       ├── trees.wgsl         # Procedural tree portrait atlas and instanced forest
+│       ├── world.wgsl         # Sky dome, clifftop terrain, craters, and sea
+│       ├── grass.wgsl         # Instanced grass blades, wind, player parting, cutting waves
+│       ├── mesh.wgsl          # Scythe, gloves, cloth flags, stencil signs, and props
+│       ├── particles.wgsl     # Closed-form debris bursts and smoke puffs
+│       └── post.wgsl          # Bloom, light shafts, motion blur, shockwave, ACES tonemapping
+├── bunfig.toml                # Formatter settings
+├── cloudflare.config.ts       # Cloudflare Workers deployment config
+├── index.html                 # Entry HTML and UI markup
+├── package.json
+└── tsconfig.json
+```
 
-| File | Role |
-| --- | --- |
-| `src/board.ts` | Minesweeper rules, independent of everything else |
-| `src/game.ts` | Game flow, camera moves, scythe and prop animation |
-| `src/touch.ts` | Thumb stick, looking and tapping on touch screens |
-| `src/player.ts` | Walking, collision and aiming |
-| `src/physics.ts` | Flags and signs as simulated bodies: throws, springy poles, cloth, blasts |
-| `src/renderer.ts` | WebGPU setup and the render passes |
-| `src/shaders/` | WGSL for grass, props, particles and post-processing |
-| `src/shaders/land.wgsl` | Mountains and islands: heights, erosion, sun shadows and tree placement, baked at load |
-| `src/shaders/skybake.wgsl` | Atmosphere and volumetric clouds, baked at load |
-| `src/shaders/trees.wgsl` | Tree portraits grown at load, and the forest drawn with them |
-| `src/mesh.ts`, `src/terrain.ts` | Generated geometry and noise |
-| `src/effects.ts`, `src/audio.ts` | Explosions, dust and synthesized sound |
+## Deployment
 
-Created in [T3 Code](https://t3.codes).
+The project deploys as a static site to Cloudflare Workers via `cloudflare.config.ts`:
+
+1. Update the `name` and `domains` in [`cloudflare.config.ts`](cloudflare.config.ts) for your own account/domain.
+2. Run:
+
+```sh
+bun run deploy
+```
+
+Asset paths are relative, so you can also run `bun run build` and host the `dist` folder on any static file host.
+
+## Contributing
+
+Contributions are welcome!
+
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feat/your-feature`)
+3. Make your changes and verify tests and types pass:
+   ```sh
+   bun test
+   bun lint
+   bun run build
+   ```
+4. Commit your changes and open a pull request
+
+## Acknowledgments
+
+- Created by [@satriadhikara](https://x.com/satriadhikara) in [T3 Code](https://t3.codes)
+- Typography powered by [Saira](https://fontsource.org/fonts/saira) and [Saira Stencil One](https://fontsource.org/fonts/saira-stencil-one) via Fontsource
