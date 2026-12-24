@@ -30,7 +30,7 @@ Pick a plot from the sky. The first cut is always safe and opens a clearing, and
 | Tab | Rise to the sky, or drop back down. Click any open plot to land there |
 | Esc | Pause and settings |
 
-On a touch screen (a phone asks to be turned to landscape):
+On a touch screen (phones play in landscape, with rotation lock on or off):
 
 | Input | Action |
 | --- | --- |

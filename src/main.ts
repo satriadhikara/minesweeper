@@ -22,7 +22,7 @@ function stop(title: string, message: string) {
   $('message').textContent = message
   $('load').hidden = true
   panel.classList.remove('away')
-  document.body.classList.remove('upright')
+  document.body.classList.remove('notice')
 }
 
 function say(title: string, message: string, score: [string, string][] = []) {
@@ -57,23 +57,34 @@ function hints(list: [string, string][]) {
 async function boot() {
   // Follows the last thing used, so a tablet with a mouse can switch at any time.
   let touch = matchMedia('(pointer: coarse)').matches
-  // The game is always wide on a phone. An upright one shows a notice to turn it.
-  // With the rotation locked that never helps, so the page can lie on its side instead.
-  let sideways = false
+  // The game is always wide on a phone. While the browser is upright the page lies on
+  // its side, so turning the phone works with the rotation locked too. A notice says so
+  // once, and leaves by itself, on a tap, or when the browser turns.
+  let noticed = false
   const upright = matchMedia('(orientation: portrait) and (max-width: 600px)')
   const arrange = () => {
     document.body.classList.toggle('touch', touch)
-    if (!upright.matches) sideways = false
-    document.body.classList.toggle('upright', touch && upright.matches && !sideways)
-    document.body.classList.toggle('turned', touch && upright.matches && sideways)
+    const turned = touch && upright.matches
+    if (!turned) noticed = true
+    document.body.classList.toggle('turned', turned)
+    document.body.classList.toggle('notice', !noticed)
   }
   arrange()
+  upright.addEventListener('change', arrange)
+  const dismiss = () => {
+    noticed = true
+    arrange()
+  }
+  $('turn').addEventListener('click', dismiss)
   const load = $<HTMLProgressElement>('load')
   let renderer: Renderer
   try {
     renderer = await Renderer.create(canvas, touch, (t) => (load.value = t))
   } catch (e) {
     console.error(e)
+    // There is no game to turn the phone for, so keep the message upright.
+    upright.removeEventListener('change', arrange)
+    document.body.classList.remove('turned')
     const missing = e instanceof Error && e.message === 'no-webgpu'
     return stop('Minesweeper', missing
       ? touch
@@ -82,12 +93,13 @@ async function boot() {
       : 'The graphics failed to start. Reload the page to try again.')
   }
   load.hidden = true
+  setTimeout(dismiss, 3000)
 
   const sound = new Sound()
   let sensitivity = Number(store.get('speed')) || 1
   let quality = store.get('quality') ?? ''
-  if (!(quality in QUALITY)) quality = touch ? 'low' : 'high'
-  renderer.quality = QUALITY[quality]
+  if (!(quality in levels)) quality = touch ? 'low' : 'high'
+  renderer.quality = levels[quality]
   sound.on = store.get('sound') !== 'off'
 
   // With a mouse, the game on the ground runs only while it holds that mouse. Browsers refuse to
@@ -96,8 +108,7 @@ async function boot() {
   const grounded = () => game.mode === 'ground' || game.mode === 'dive'
   const sync = () => {
     const held = touch || document.pointerLockElement === canvas
-    const asking = document.body.classList.contains('upright')
-    game.paused = pause.open || asking || (game.mode === 'ground' && !held)
+    game.paused = pause.open || (game.mode === 'ground' && !held)
     $('prompt').hidden = pause.open || held
     if (game.paused) {
       game.keys.clear()
@@ -179,15 +190,9 @@ async function boot() {
     onMode(game.mode)
   }
   setTouch(touch)
-  const turn = () => {
-    arrange()
+  upright.addEventListener('change', () => {
     fingers.reset()
     sync()
-  }
-  upright.addEventListener('change', turn)
-  $('sideways').addEventListener('click', () => {
-    sideways = true
-    turn()
   })
   addEventListener('pointerdown', follow, true)
   addEventListener('pointermove', follow, true)
