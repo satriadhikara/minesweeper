@@ -202,7 +202,10 @@ export class FlagBody {
     this.age = 0
     const shift = sub([c[0], c[1] - BURIED, c[2]], this.foot)
     // Keep the small natural miss, unless the throw was disturbed.
-    if (Math.hypot(shift[0], shift[2]) > 0.3) this.top = add(this.top, shift), (this.foot = add(this.foot, shift))
+    if (Math.hypot(shift[0], shift[2]) > 0.3) {
+      this.top = add(this.top, shift)
+      this.foot = add(this.foot, shift)
+    }
     this.foot[1] = c[1] - BURIED
     this.top = add(this.foot, mul(norm(sub(this.top, this.foot)), POLE))
     // The soil takes part of the momentum; the rest makes the pole quiver.

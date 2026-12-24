@@ -4,19 +4,16 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --outDir .cloudflare/output/v1/workers/default/assets",
-    "test": "vitest run",
-    "deploy": "tsc --noEmit && cf deploy"
+    "dev": "bun ./index.html",
+    "build": "bun check && bun scripts/build.ts",
+    "preview": "bun scripts/preview.ts",
+    "test": "bun test",
+    "deploy": "bun run build && cf deploy dist"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^2.2.3",
+    "@types/bun": "^1.5.0",
     "@webgpu/types": "^0.1.74",
-    "cf": "^1.4.0",
-    "typescript": "^7.1.2",
-    "vite": "^8.4.6",
-    "vitest": "^5.1.2"
+    "cf": "^1.4.0"
   },
   "dependencies": {
     "@fontsource-variable/saira": "^5.3.1",

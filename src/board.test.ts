@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'bun:test'
 import { Board, CELLS, MINES } from './board'
 
 function seeded(seed: number) {

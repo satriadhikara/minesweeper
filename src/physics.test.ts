@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'bun:test'
 import { len, sub, type V3 } from './math'
 import { BURIED, CLOTH_H, CLOTH_POINTS, CLOTH_W, FlagBody, POLE, SignBody, STEP, type Air } from './physics'
 

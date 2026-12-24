@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, mock } from 'bun:test'
 
-vi.mock('./renderer', () => ({ PLOT: 2.2, HALF: 9.9 }))
+mock.module('./renderer', () => ({ PLOT: 2.2, HALF: 9.9 }))
 const { Player, aim, cellAt, cellCenter, EYE } = await import('./player')
 const { Board } = await import('./board')
 

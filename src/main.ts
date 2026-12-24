@@ -232,10 +232,10 @@ async function boot() {
     fingers.reset()
     sync()
   })
-  addEventListener('pointerdown', follow, true)
-  addEventListener('pointermove', follow, true)
+  window.addEventListener('pointerdown', follow, true)
+  window.addEventListener('pointermove', follow, true)
   // Phones allow sound only once a finger lifts.
-  addEventListener('pointerup', () => sound.start())
+  window.addEventListener('pointerup', () => sound.start())
   const strike = () => {
     game.strike()
     if (++cuts > 6) $('keys').classList.add('faint')
@@ -253,8 +253,8 @@ async function boot() {
   })
 
   // Browsers replay a tap as mouse events. The fingers have already handled it.
-  addEventListener('contextmenu', (e) => e.preventDefault())
-  addEventListener('mousemove', (e) => {
+  window.addEventListener('contextmenu', (e) => e.preventDefault())
+  window.addEventListener('mousemove', (e) => {
     if (touch) return
     game.mouse = [(e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2]
     if (document.pointerLockElement === canvas) game.look(e.movementX, e.movementY, sensitivity)
@@ -272,7 +272,7 @@ async function boot() {
       void lock()
     }
   })
-  addEventListener('keydown', (e) => {
+  window.addEventListener('keydown', (e) => {
     if (pause.open) return
     if (e.code === 'Tab' && (game.mode === 'ground' || (game.mode === 'sky' && game.board.status === 'live'))) {
       e.preventDefault()
@@ -291,8 +291,8 @@ async function boot() {
       game.keys.add(e.code)
     }
   })
-  addEventListener('keyup', (e) => game.keys.delete(e.code))
-  addEventListener('blur', () => game.keys.clear())
+  window.addEventListener('keyup', (e) => game.keys.delete(e.code))
+  window.addEventListener('blur', () => game.keys.clear())
   document.addEventListener('pointerlockchange', () => {
     if (!touch && !document.pointerLockElement && game.mode === 'ground') openMenu()
     sync()
@@ -365,6 +365,6 @@ async function boot() {
     requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
-  if (import.meta.env.DEV) Object.assign(window, { game, renderer })
+  if (process.env.NODE_ENV !== 'production') Object.assign(window, { game, renderer })
 }
 void boot()

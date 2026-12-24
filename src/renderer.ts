@@ -1,12 +1,12 @@
-import bakeSrc from './shaders/skybake.wgsl?raw'
-import commonSrc from './shaders/common.wgsl?raw'
-import landSrc from './shaders/land.wgsl?raw'
-import grassSrc from './shaders/grass.wgsl?raw'
-import meshSrc from './shaders/mesh.wgsl?raw'
-import particleSrc from './shaders/particles.wgsl?raw'
-import postSrc from './shaders/post.wgsl?raw'
-import treesSrc from './shaders/trees.wgsl?raw'
-import worldSrc from './shaders/world.wgsl?raw'
+import bakeSrc from './shaders/skybake.wgsl' with { type: 'text' }
+import commonSrc from './shaders/common.wgsl' with { type: 'text' }
+import landSrc from './shaders/land.wgsl' with { type: 'text' }
+import grassSrc from './shaders/grass.wgsl' with { type: 'text' }
+import meshSrc from './shaders/mesh.wgsl' with { type: 'text' }
+import particleSrc from './shaders/particles.wgsl' with { type: 'text' }
+import postSrc from './shaders/post.wgsl' with { type: 'text' }
+import treesSrc from './shaders/trees.wgsl' with { type: 'text' }
+import worldSrc from './shaders/world.wgsl' with { type: 'text' }
 import { CELLS, COLS } from './board'
 import { cameraWorld, clamp, lightMatrix, mmul, norm, perspective, rigidInverse, widen, type M4, type V3 } from './math'
 import { buildMeshes, MESH_STRIDE } from './mesh'

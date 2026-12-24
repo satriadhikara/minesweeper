@@ -39,7 +39,7 @@ export class Touch {
         stick.classList.add('held')
       } else this.look(e)
     })
-    addEventListener('pointermove', (e) => {
+    window.addEventListener('pointermove', (e) => {
       const f = this.fingers.get(e.pointerId)
       if (!f) return
       const [x, y] = spot(e)
@@ -63,8 +63,8 @@ export class Touch {
       }
       game.point(null)
     }
-    addEventListener('pointerup', lift)
-    addEventListener('pointercancel', lift)
+    window.addEventListener('pointerup', lift)
+    window.addEventListener('pointercancel', lift)
   }
 
   /** Lets a finger look around. Buttons use this too, so a thumb can act and keep aiming. */
