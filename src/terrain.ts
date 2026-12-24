@@ -43,11 +43,15 @@ export function terrainHeight(x: number, z: number): number {
 }
 
 /** A polar grid, dense where the mountains stand. The shader supplies the heights. */
-export function buildTerrain() {
-  const ANG = 1536
+/** Outside a middle disc the mesh is cut like a cake, so slices out of view can be skipped. */
+export const SLICES = 16
+/** `small` makes a coarser mesh, for phones. */
+export function buildTerrain(small = false) {
+  const ANG = small ? 512 : 1536, less = small ? 0.42 : 1
   const rings = [0]
   const spread = (to: number, n: number) => {
     const from = rings[rings.length - 1] || 0.6, start = rings.length === 1 ? 0 : 1
+    n = Math.round(n * less)
     for (let i = start; i < n + start; i++) rings.push(from * (to / from) ** (i / (n + start - 1)))
   }
   spread(13, 90)
@@ -56,7 +60,7 @@ export function buildTerrain() {
   spread(4300, 25)
   const W = ANG + 1
   const data = new Float32Array(W * rings.length * 2)
-  const dry = new Uint8Array(W * rings.length)
+  const dry = new Uint8Array(W * rings.length), high = new Float32Array(W * rings.length)
   rings.forEach((r, j) => {
     for (let i = 0; i <= ANG; i++) {
       // West gets twice the share of the angles that the open sea in the east gets.
@@ -65,20 +69,41 @@ export function buildTerrain() {
       const x = Math.sin(a) * r, z = -Math.cos(a) * r, k = j * W + i
       data.set([x, z], k * 2)
       const isle = r > 1500 && z < -900 && x > -900
-      dry[k] = +(isle || r < 60 || terrainHeight(x, z) > SEA - 15.5)
+      high[k] = terrainHeight(x, z)
+      dry[k] = +(isle || r < 60 || high[k] > SEA - 15.5)
     }
   })
   // Leave out the sea floor.
   const index = new Uint32Array(ANG * (rings.length - 1) * 6)
   let o = 0
-  for (let j = 0; j < rings.length - 1; j++)
-    for (let i = 0; i < ANG; i++) {
-      const a = j * W + i, b = a + 1, c = a + W, d = c + 1
-      if (!(dry[a] || dry[b] || dry[c] || dry[d])) continue
-      index.set([a, b, c, b, d, c], o)
-      o += 6
-    }
-  return { data, index: index.slice(0, o) }
+  const step = ANG / SLICES, reach = rings[rings.length - 1] * 1.05
+  // The player stays inside the disc.
+  const disc = rings.findIndex((r) => r > 20)
+  const cut = (rows: [number, number], cols: [number, number]) => {
+    const first = o
+    for (let j = rows[0]; j < rows[1]; j++)
+      for (let i = cols[0]; i < cols[1]; i++) {
+        const a = j * W + i, b = a + 1, c = a + W, d = c + 1
+        if (!(dry[a] || dry[b] || dry[c] || dry[d])) continue
+        index.set([a, b, c, b, d, c], o)
+        o += 6
+      }
+    return { first, count: o - first }
+  }
+  const middle = cut([0, disc], [0, ANG])
+  const slices = Array.from({ length: SLICES }, (_, s) => {
+    const cols: [number, number] = [s * step, (s + 1) * step]
+    // The corners of a wedge around the slice. The land drawn is rougher than `high`.
+    let top = 0
+    for (let j = disc; j < rings.length; j++) for (let i = cols[0]; i <= cols[1]; i++) top = Math.max(top, high[j * W + i])
+    top = top * 1.4 + 40
+    const corners = cols.flatMap((i) => [rings[disc] * 0.95, reach].flatMap((r) => {
+      const at = (W + i) * 2, k = r / Math.hypot(data[at], data[at + 1])
+      return [-90, top].map((y): [number, number, number] => [data[at] * k, y, data[at + 1] * k])
+    }))
+    return { ...cut([disc, rings.length - 1], cols), corners }
+  })
+  return { data, index: index.slice(0, o), middle, slices }
 }
 
 /** Tileable noise. R: soft fbm, G: another fbm, B: fine grain, A: billows. */

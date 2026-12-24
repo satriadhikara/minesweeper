@@ -1,3 +1,4 @@
+// LITE and SHADOW_SIZE come from renderer.ts. LITE is true on phones.
 struct Frame {
   viewProj: mat4x4f,
   prevViewProj: mat4x4f,
@@ -92,12 +93,16 @@ fn shadow(p: vec3f, n: vec3f, spread: f32, seed: f32) -> f32 {
   let uv = q.xy * vec2f(0.5, -0.5) + 0.5;
   let a = seed * 6.283;
   let r = mat2x2f(cos(a), sin(a), -sin(a), cos(a));
-  let px = spread / 2048.0;
+  let px = min(spread, SHADOW_SIZE / 512.0) / SHADOW_SIZE;
   var s = 0.0;
   s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(0.7, 0.2) * px, q.z - 0.0006);
-  s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(-0.3, 0.8) * px, q.z - 0.0006);
   s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(-0.7, -0.4) * px, q.z - 0.0006);
-  s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(0.3, -0.7) * px, q.z - 0.0006);
+  if (LITE) {
+    s *= 2.0;
+  } else {
+    s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(-0.3, 0.8) * px, q.z - 0.0006);
+    s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(0.3, -0.7) * px, q.z - 0.0006);
+  }
   let edge = smoothstep(17.0, 24.0, length(p.xz));
   return mix(s * 0.25, 1.0, edge);
 }

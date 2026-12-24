@@ -33,6 +33,18 @@ fn crowns(p: vec2f) -> vec4f {
   return o;
 }
 
+/// Rock on a wall, seen along x or z. Two sizes and a slow warp keep the noise from
+/// repeating across a face.
+struct Rock { wall: vec4f, grain: vec4f, streak: vec4f, chip: vec4f }
+fn rockAt(a: f32, y: f32, warp: vec2f) -> Rock {
+  return Rock(
+    textureSample(noiseT, samp, vec2f(a * 0.93 + y * 0.3, y * 0.6 - a * 0.35) * 0.0091 + warp),
+    textureSample(noiseT, samp, vec2f(a * 0.8 + y * 0.36, y * 0.46 - a * 0.52) * 0.047 + warp * 1.3),
+    textureSample(noiseT, samp, vec2f(a * 0.021, y * 0.0016) + warp * 0.25),
+    textureSample(noiseT, samp, vec2f(a * 0.57 - y * 0.45, y * 0.4 + a * 0.76) * 0.113 - warp),
+  );
+}
+
 @fragment fn terrainFS(in: TerrainOut) -> @location(0) vec4f {
   let p = in.world;
   let dist = distance(p, F.cam.xyz);
@@ -42,27 +54,21 @@ fn crowns(p: vec2f) -> vec4f {
   let n3 = textureSample(noiseT, samp, p.xz * 0.0068);
   let fine = textureSample(noiseT, samp, mat2x2f(0.28, 0.96, -0.96, 0.28) * p.xz * 0.71);
   // Rock is mapped onto its walls from both sides, so it never smears downhill.
-  // Two sizes and a slow warp keep the noise from repeating across a face.
+  // Phones use only the side a wall faces most.
   let warp = (n3.rg - 0.5) * 0.3;
-  let wallX = textureSample(noiseT, samp, vec2f(p.z * 0.93 + p.y * 0.3, p.y * 0.6 - p.z * 0.35) * 0.0091 + warp);
-  let wallZ = textureSample(noiseT, samp, vec2f(p.x * 0.93 + p.y * 0.3, p.y * 0.6 - p.x * 0.35) * 0.0091 + warp);
-  let grainX = textureSample(noiseT, samp, vec2f(p.z * 0.8 + p.y * 0.36, p.y * 0.46 - p.z * 0.52) * 0.047 + warp * 1.3);
-  let grainZ = textureSample(noiseT, samp, vec2f(p.x * 0.8 + p.y * 0.36, p.y * 0.46 - p.x * 0.52) * 0.047 + warp * 1.3);
-  let streakX = textureSample(noiseT, samp, vec2f(p.z * 0.021, p.y * 0.0016) + warp * 0.25);
-  let streakZ = textureSample(noiseT, samp, vec2f(p.x * 0.021, p.y * 0.0016) + warp * 0.25);
-
-  let chipX = textureSample(noiseT, samp, vec2f(p.z * 0.57 - p.y * 0.45, p.y * 0.4 + p.z * 0.76) * 0.113 - warp);
-  let chipZ = textureSample(noiseT, samp, vec2f(p.x * 0.57 - p.y * 0.45, p.y * 0.4 + p.x * 0.76) * 0.113 - warp);
-
   let land = reliefAt(p.xz);
   let r = length(p.xz);
   let ny = sqrt(max(1.0 - dot(land.xy, land.xy), 0.0));
   let form = normalize(mix(vec3f(0.0, 1.0, 0.0), vec3f(land.x, ny, land.y), smoothstep(12.0, 30.0, r)));
   let side = land.x * land.x / max(dot(land.xy, land.xy), 1e-4);
-  let wall = mix(wallZ, wallX, side);
-  let grain = mix(grainZ, grainX, side);
-  let streak = mix(streakZ, streakX, side);
-  let chip = mix(chipZ, chipX, side);
+  var rockX = rockAt(p.z, p.y, warp);
+  if (LITE) { rockX = rockAt(select(p.x, p.z, side > 0.5), p.y, warp); }
+  var rockZ = rockX;
+  if (!LITE) { rockZ = rockAt(p.x, p.y, warp); }
+  let wall = mix(rockZ.wall, rockX.wall, side);
+  let grain = mix(rockZ.grain, rockX.grain, side);
+  let streak = mix(rockZ.streak, rockX.streak, side);
+  let chip = mix(rockZ.chip, rockX.chip, side);
   // Creases in the noise become cracks and overhangs in the rock.
   let crack = smoothstep(0.02, 0.3, grain.a) * mix(0.45, 1.0, smoothstep(0.0, 0.35, chip.a));
   let near = 1.0 - smoothstep(16.0, 60.0, dist);
@@ -84,8 +90,9 @@ fn crowns(p: vec2f) -> vec4f {
 
   // Forest floor between the trees, and treetops where trees are too far to draw.
   let wood = forest(p.xz, p.y, ny) * smoothstep(50.0, 90.0, r);
-  let top = crowns(p.xz * 0.115);
   let few = smoothstep(1900.0, 2700.0, dist) * smoothstep(9.0, 3.0, dist * F.fwd.w * 0.115 * 10.0);
+  var top = vec4f(0.0);
+  if (few > 0.0) { top = crowns(p.xz * 0.115); }
   let leaf = mix(vec3f(0.026, 0.055, 0.013), vec3f(0.07, 0.115, 0.026), sat(top.w * 0.5 * few + n3.r * 0.6 + n2.g * 0.3 - 0.1));
   alb = mix(alb, leaf * mix(0.55, 0.35 + 0.85 * top.z, few), smoothstep(0.05, 0.5, wood));
   // Fern and moss hold on where trees cannot; the steepest faces are bare basalt.

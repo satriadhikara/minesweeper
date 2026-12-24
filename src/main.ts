@@ -3,7 +3,7 @@ import '@fontsource-variable/saira'
 import './style.css'
 import { Sound } from './audio'
 import { Game, type Mode } from './game'
-import { QUALITY, Renderer } from './renderer'
+import { PHONE_QUALITY, QUALITY, Renderer } from './renderer'
 import { Touch } from './touch'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -97,6 +97,7 @@ async function boot() {
 
   const sound = new Sound()
   let sensitivity = Number(store.get('speed')) || 1
+  const levels = touch ? PHONE_QUALITY : QUALITY
   let quality = store.get('quality') ?? ''
   if (!(quality in levels)) quality = touch ? 'low' : 'high'
   renderer.quality = levels[quality]
@@ -278,11 +279,11 @@ async function boot() {
   qual.value = quality
   snd.checked = sound.on
   speed.addEventListener('input', () => { sensitivity = Number(speed.value); store.set('speed', speed.value) })
-  qual.addEventListener('change', () => { renderer.quality = QUALITY[qual.value]; renderer.scale = 1; store.set('quality', qual.value) })
+  qual.addEventListener('change', () => { renderer.quality = levels[qual.value]; renderer.scale = 1; store.set('quality', qual.value) })
   snd.addEventListener('change', () => { sound.on = snd.checked; store.set('sound', snd.checked ? 'on' : 'off') })
 
   // ---- Loop
-  let last = performance.now(), slow = 0, frames = 0
+  let last = performance.now(), slow = 0, frames = 0, spent = 0
   let running = true
   void renderer.lost.then(() => {
     running = false
@@ -293,14 +294,16 @@ async function boot() {
     const gap = (now - last) / 1000
     last = now
     game.frame(Math.min(gap, 0.05))
-    // Lower the resolution when frames keep arriving late.
-    if (gap < 0.25) {
+    // Lower the resolution when frames keep arriving late. Longer gaps mean a hidden page.
+    if (gap < 1) {
       frames++
+      spent += gap
       if (gap > 1 / 45) slow++
     }
-    if (frames >= 90) {
-      if (slow > 40 && renderer.scale > 0.5) renderer.scale *= 0.86
-      frames = slow = 0
+    if (frames >= 90 || (spent > 1.5 && frames > 4)) {
+      const rate = frames / spent
+      if (slow > frames * 0.45 && renderer.scale > 0.5) renderer.scale = Math.max(0.5, renderer.scale * (rate < 24 ? 0.7 : 0.86))
+      frames = slow = spent = 0
     }
     const left = game.board.minesLeft
     $('mines').textContent = String(left)

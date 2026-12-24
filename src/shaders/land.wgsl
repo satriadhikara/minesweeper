@@ -221,7 +221,7 @@ struct Count { verts: u32, trees: atomic<u32>, firstVert: u32, firstTree: u32 }
   if (grassy) { kind = 14.0; }
   // In a closed canopy only the crowns show.
   // The terrain mesh rounds off sharp crests, so roots go down to where it passes.
-  let e = r * 0.008;
+  let e = r * select(0.008, 0.022, LITE);
   let crest = max(0.0, y - 0.25 * (terrainY(p + vec2f(e, 0.0)) + terrainY(p - vec2f(e, 0.0)) + terrainY(p + vec2f(0.0, e)) + terrainY(p - vec2f(0.0, e))));
   if (crest > size) { return; }
   let sink = crest + size * select(0.3 * smoothstep(0.35, 0.8, wood), 0.0, grassy);

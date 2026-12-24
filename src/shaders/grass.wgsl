@@ -194,7 +194,7 @@ fn blade(vi: u32, ii: u32, inShadow: bool) -> Blade {
   }
   let px = dist * F.fwd.w;
   half = max(half, px * 0.42 * (1.0 - t * 0.6));
-  if (inShadow) { half = max(half * 1.35, 0.011 * (1.0 - t * 0.7)); }
+  if (inShadow) { half = max(half * select(1.35, 1.9, LITE), 0.011 * (1.0 - t * 0.7)); }
   p += s * o.side * half;
 
   o.pos = p;

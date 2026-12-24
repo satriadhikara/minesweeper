@@ -24,7 +24,6 @@ export const MAX_EVENTS = 128
 export const MAX_PUFFS = 900
 const HDR: GPUTextureFormat = 'rgba16float'
 const SAMPLES = 4
-const SHADOW = 2048
 const SHADOW_RADIUS = 27
 const BLOOM_LEVELS = 6
 /** These match common.wgsl and trees.wgsl. */
@@ -76,6 +75,13 @@ export const QUALITY: Record<string, Quality> = {
   high: { pixels: 4.2e6, density: 1 },
 }
 
+/** The same choices on phones, whose GPUs do a small fraction of the work. */
+export const PHONE_QUALITY: typeof QUALITY = {
+  low: { pixels: 0.7e6, density: 0.28 },
+  medium: { pixels: 1.1e6, density: 0.45 },
+  high: { pixels: 1.8e6, density: 0.7 },
+}
+
 export class Renderer {
   quality: Quality = QUALITY.high
   /** Drops below 1 when the GPU cannot keep up. */
@@ -83,6 +89,7 @@ export class Renderer {
   readonly aspect = () => this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight)
 
   private frame = new Float32Array(144)
+  private frames = 0
   private prevViewProj?: M4
   private targets?: ReturnType<Renderer['makeTargets']>
   private chunkData: Float32Array<ArrayBuffer>
@@ -113,7 +120,7 @@ export class Renderer {
     this.chunkData = new Float32Array(chunks)
   }
 
-  /** `small` bakes a lighter sky in shorter steps, for phones. */
+  /** `small` is for phones: lighter bakes in shorter steps, coarser land and cheaper effects. */
   static async create(canvas: HTMLCanvasElement, small: boolean, progress: (t: number) => void) {
     if (!navigator.gpu) throw new Error('no-webgpu')
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
@@ -177,6 +184,11 @@ export class Renderer {
     }
     const t = this.targets
 
+    // Phones thin out the grass along with the pixels, and draw shadows every other frame.
+    const density = this.quality.density * (g.small ? this.scale : 1)
+    const shade = !g.small || this.frames % 2 === 0
+    this.frames++
+
     // Camera and per-frame constants.
     const cam = view.camera
     const aspect = w / h
@@ -196,7 +208,7 @@ export class Renderer {
     f.set([-world[8], -world[9], -world[10], (2 * tan) / h], 76)
     f.set([...SUN_DIR, view.sky], 80)
     f.set([...view.player, view.partRadius], 84)
-    f.set([view.shock, view.blur, view.blasts.length, this.quality.density], 88)
+    f.set([view.shock, view.blur, view.blasts.length, density], 88)
     f.set([view.wall, view.desaturate, aspect, 0.42], 92)
     view.blasts.slice(0, 12).forEach((b, i) => f.set([...b.pos, b.time], 96 + i * 4))
     d.queue.writeBuffer(g.frameBuf, 0, f)
@@ -214,15 +226,17 @@ export class Renderer {
       const l = Math.hypot(p[0], p[1], p[2])
       return p.map((x) => x / l)
     })
+    const inView = (x: number, y: number, z: number, r: number) => planes.every((p) => p[0] * x + p[1] * y + p[2] * z + p[3] > -r)
     const draws: { i: number; verts: number; count: number; visible: boolean; shadow: boolean }[] = []
     this.chunkMeta.forEach((c, i) => {
       const dist = Math.max(0, Math.hypot(c.x - cam.pos[0], c.y - cam.pos[1], c.z - cam.pos[2]) - c.r)
-      const visible = planes.every((p) => p[0] * c.x + p[1] * c.y + p[2] * c.z + p[3] > -c.r)
-      const shadow = Math.hypot(c.x, c.z) < SHADOW_RADIUS + 1
+      const visible = inView(c.x, c.y, c.z, c.r)
+      // The low sun throws shadows about seven meters, into view from just outside it.
+      const shadow = shade && Math.hypot(c.x, c.z) < SHADOW_RADIUS + 1 && inView(c.x, c.y, c.z, c.r + 9)
       if (!visible && !shadow) return
-      const segs = dist < 5 ? 7 : dist < 12 ? 5 : dist < 24 ? 4 : 3
+      const segs = g.small ? (dist < 4 ? 5 : dist < 12 ? 4 : 3) : dist < 5 ? 7 : dist < 12 ? 5 : dist < 24 ? 4 : 3
       const s = clamp((dist - 4) / 26)
-      const keep = (1 - 0.74 * s * s * (3 - 2 * s)) * this.quality.density
+      const keep = (1 - 0.74 * s * s * (3 - 2 * s)) * density
       const settled = c.plot >= 0 && view.time - view.plots[c.plot].cutT > 6
       this.chunkData[i * 8 + 4] = segs
       this.chunkData[i * 8 + 6] = settled ? 1 : 0
@@ -233,14 +247,15 @@ export class Renderer {
     // Props, grouped by mesh so each group is one instanced draw.
     const groups = new Map<string, Instance[]>()
     for (const inst of view.instances) {
-      const key = (inst.hand ? '!' : '') + inst.mesh
+      // Palms are heavy, so each is drawn by itself, and only while in view.
+      const key = (inst.hand ? '!' : '') + inst.mesh + (inst.mesh === 'palm' ? groups.size : '')
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key)!.push(inst)
     }
     const instData = new Float32Array(MAX_INST * 24)
     const cloths = new Float32Array(view.instances.filter((i) => i.cloth).length * CLOTH_POINTS * 4)
     let sheets = 0
-    const propDraws: { mesh: MeshName; first: number; count: number; hand: boolean }[] = []
+    const propDraws: { mesh: MeshName; first: number; count: number; hand: boolean; seen: boolean }[] = []
     let n = 0
     for (const list of groups.values()) {
       const first = n
@@ -254,7 +269,9 @@ export class Renderer {
         instData.set([...(it.tint ?? [1, 1, 1]), 1, it.cloth ? sheets++ : it.digit ?? 0, it.hand === 'tool' ? 1 : it.hand ? 2 : 0, it.phase ?? 0, it.glow ?? 0], n * 24 + 16)
         n++
       }
-      propDraws.push({ mesh: list[0].mesh, first, count: n - first, hand: !!list[0].hand })
+      const { mesh, model, hand } = list[0]
+      const seen = mesh !== 'palm' || inView(model[12], model[13] + 5, model[14], 9)
+      propDraws.push({ mesh, first, count: n - first, hand: !!hand, seen })
     }
     d.queue.writeBuffer(g.instBuf, 0, instData, 0, n * 24)
     d.queue.writeBuffer(g.clothBuf, 0, cloths, 0, sheets * CLOTH_POINTS * 4)
@@ -274,28 +291,30 @@ export class Renderer {
     d.queue.writeBuffer(g.puffBuf, 0, pf)
 
     const enc = d.createCommandEncoder()
-    const drawProps = (pass: GPURenderPassEncoder, hand: boolean) => {
+    const drawProps = (pass: GPURenderPassEncoder, hand: boolean, all = false) => {
       pass.setBindGroup(1, g.meshGroup)
       pass.setVertexBuffer(0, g.meshVB)
       pass.setIndexBuffer(g.meshIB, 'uint32')
       for (const p of propDraws) {
-        if (p.hand !== hand) continue
+        if (p.hand !== hand || !(p.seen || all)) continue
         const r = g.ranges[p.mesh]
         pass.drawIndexed(r.count, p.count, r.first, 0, p.first)
       }
     }
 
-    const sp = enc.beginRenderPass({
-      colorAttachments: [],
-      depthStencilAttachment: { view: g.shadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
-    })
-    sp.setBindGroup(0, g.shadowGroup0)
-    sp.setPipeline(g.pipes.grassShadow)
-    sp.setBindGroup(1, g.chunkGroup)
-    for (const c of draws) if (c.shadow) sp.draw(c.verts, Math.ceil(c.count * 0.75), 0, c.i * MAX_BLADES)
-    sp.setPipeline(g.pipes.meshShadow)
-    drawProps(sp, false)
-    sp.end()
+    if (shade) {
+      const sp = enc.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: { view: g.shadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      })
+      sp.setBindGroup(0, g.shadowGroup0)
+      sp.setPipeline(g.pipes.grassShadow)
+      sp.setBindGroup(1, g.chunkGroup)
+      for (const c of draws) if (c.shadow) sp.draw(c.verts, Math.ceil(c.count * (g.small ? 0.5 : 0.75)), 0, c.i * MAX_BLADES)
+      sp.setPipeline(g.pipes.meshShadow)
+      drawProps(sp, false, true)
+      sp.end()
+    }
 
     const mp = enc.beginRenderPass({
       colorAttachments: [{ view: t.msaa, resolveTarget: t.hdr, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 0] }],
@@ -315,7 +334,9 @@ export class Renderer {
     mp.setPipeline(g.pipes.terrain)
     mp.setVertexBuffer(0, g.terrainVB)
     mp.setIndexBuffer(g.terrainIB, 'uint32')
-    mp.drawIndexed(g.terrainCount)
+    mp.drawIndexed(g.middle.count, 1, g.middle.first)
+    for (const s of g.slices)
+      if (planes.every((p) => s.corners.some((c) => p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] > 0))) mp.drawIndexed(s.count, 1, s.first)
     mp.setPipeline(g.pipes.trees)
     mp.setBindGroup(1, g.treeGroup)
     mp.drawIndirect(g.treeCount, 0)
@@ -368,7 +389,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const mesh = buildMeshes()
   progress(0.25)
   await breathe()
-  const terrain = buildTerrain()
+  const terrain = buildTerrain(small)
   progress(0.4)
   await breathe()
 
@@ -400,6 +421,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   }
 
   const digitTex = await buildDigits(device)
+  const SHADOW = small ? 1024 : 2048
   const shadowTex = device.createTexture({ size: [SHADOW, SHADOW], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const noShadow = device.createTexture({ size: [1, 1], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const black = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING })
@@ -416,7 +438,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const treeCount = device.createBuffer({ size: 16, usage: U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC })
   device.queue.writeBuffer(treeCount, 0, new Uint32Array([4, 0, 0, 0]))
 
-  const linear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 })
+  const linear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: small ? 2 : 8 })
   const clampS = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
   const wrap = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' })
   const compare = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' })
@@ -469,7 +491,8 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const treeLayout = device.createBindGroupLayout({ entries: [ro(0), tx(1), tx(2)] })
   const postLayout = device.createBindGroupLayout({ entries: [tx(0), tx(1), tx(2), { binding: 3, visibility: VF, buffer: {} }] })
 
-  const mod = (label: string, src: string) => device.createShaderModule({ label, code: commonSrc + src })
+  const consts = `const LITE = ${small};\nconst SHADOW_SIZE = ${SHADOW}.0;\n`
+  const mod = (label: string, src: string) => device.createShaderModule({ label, code: consts + commonSrc + src })
   const modules = {
     bake: mod('skybake', bakeSrc), land: mod('land', landSrc), trees: mod('trees', treesSrc), world: mod('world', worldSrc), grass: mod('grass', grassSrc),
     mesh: mod('mesh', meshSrc), particles: mod('particles', particleSrc), post: mod('post', postSrc),
@@ -642,7 +665,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   return {
     pipes, ranges: mesh.ranges, sunViewProj, postLayout, black,
     frameBuf, plotBuf, chunkBuf, instBuf, clothBuf, eventBuf, puffBuf,
-    meshVB, meshIB, terrainVB, terrainIB, terrainCount: terrain.index.length,
+    meshVB, meshIB, terrainVB, terrainIB, middle: terrain.middle, slices: terrain.slices, small,
     shadowView: shadowTex.createView(),
     group0: makeGroup0({ ...baked, shadow: shadowTex }),
     shadowGroup0: makeGroup0(baked),

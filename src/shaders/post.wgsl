@@ -36,19 +36,21 @@ fn sunUV() -> vec3f {
 @fragment fn rays(in: FullOut) -> @location(0) vec4f {
   let s = sunUV();
   if (s.z <= 0.0) { return vec4f(0.0); }
-  let step1 = (s.xy - in.uv) / 44.0;
+  let N = select(44, 16, LITE);
+  let fade = pow(0.965, 44.0 / f32(N));
+  let step1 = (s.xy - in.uv) / f32(N);
   var uv = in.uv + step1 * dither(in.pos.xy);
   var acc = 0.0;
   var w = 1.0;
-  for (var i = 0; i < 44; i++) {
+  for (var i = 0; i < N; i++) {
     let d = textureSampleLevel(srcT, clampS, uv, 0.0).a;
     let q = (uv - s.xy) * vec2f(F.fx2.z, 1.0);
     acc += w * smoothstep(3000.0, 9000.0, d) * exp(-dot(q, q) * 7.0);
-    w *= 0.965;
+    w *= fade;
     uv += step1;
   }
   let off = max(abs(s.x - 0.5), abs(s.y - 0.5));
-  return vec4f(vec3f(1.0, 0.74, 0.45) * acc / 44.0 * (1.0 - smoothstep(0.6, 1.3, off)), 1.0);
+  return vec4f(vec3f(1.0, 0.74, 0.45) * acc / f32(N) * (1.0 - smoothstep(0.6, 1.3, off)), 1.0);
 }
 
 fn aces(v0: vec3f) -> vec3f {
@@ -79,12 +81,15 @@ fn aces(v0: vec3f) -> vec3f {
   var c = vec3f(0.0);
   let j = dither(in.pos.xy) - 0.5;
   let split = centered * (0.0006 + shock * 0.012);
-  for (var i = 0; i < 12; i++) {
-    let q = uv - vel * ((f32(i) + 0.5 + j) / 12.0 - 0.5);
+  // Motion blur is too costly for phones, so they take one sample.
+  let N = select(12, 1, LITE);
+  if (LITE) { vel = vec2f(0.0); }
+  for (var i = 0; i < N; i++) {
+    let q = uv - vel * ((f32(i) + 0.5 + j) / f32(N) - 0.5);
     let s = tap(q);
     c += min(vec3f(tap(q + split).r, s.g, tap(q - split).b), vec3f(40.0));
   }
-  c /= 12.0;
+  c /= f32(N);
   c += textureSampleLevel(bloomT, clampS, uv, 0.0).rgb * 0.055;
   c += textureSampleLevel(raysT, clampS, uv, 0.0).rgb * F.fx2.w;
   c += vec3f(1.0, 0.78, 0.5) * pow(shock, 9.0) * 5.0;

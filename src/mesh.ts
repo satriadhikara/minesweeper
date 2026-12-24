@@ -91,13 +91,25 @@ export class MeshBuilder {
     const n = [0, 1, 2].map((i) => Math.ceil((hi[i] - lo[i]) / step) + 1)
     const at = (x: number, y: number, z: number) => (z * n[1] + y) * n[0] + x
     const field = new Float32Array(n[0] * n[1] * n[2])
-    for (let z = 0; z < n[2]; z++)
-      for (let y = 0; y < n[1]; y++)
-        for (let x = 0; x < n[0]; x++) field[at(x, y, z)] = f([lo[0] + x * step, lo[1] + y * step, lo[2] + z * step])
+    // Most of the box is far from the surface. One sample in the middle of a block tells
+    // so for all of it, with room to spare for shapes that are not exact distances.
+    const B = 4, far = (B / 2 + 1) * Math.sqrt(3) * step * 1.5
+    for (let bz = 0; bz < n[2]; bz += B)
+      for (let by = 0; by < n[1]; by += B)
+        for (let bx = 0; bx < n[0]; bx += B) {
+          const d = f([lo[0] + (bx + B / 2) * step, lo[1] + (by + B / 2) * step, lo[2] + (bz + B / 2) * step])
+          for (let z = bz; z < Math.min(bz + B, n[2]); z++)
+            for (let y = by; y < Math.min(by + B, n[1]); y++)
+              for (let x = bx; x < Math.min(bx + B, n[0]); x++)
+                field[at(x, y, z)] = Math.abs(d) > far ? d : f([lo[0] + x * step, lo[1] + y * step, lo[2] + z * step])
+        }
     const ids = new Int32Array(field.length).fill(-1)
     for (let z = 0; z < n[2] - 1; z++)
       for (let y = 0; y < n[1] - 1; y++)
         for (let x = 0; x < n[0] - 1; x++) {
+          let inside = 0
+          for (let c = 0; c < 8; c++) if (field[at(x + (c & 1), y + ((c >> 1) & 1), z + (c >> 2))] < 0) inside++
+          if (inside === 0 || inside === 8) continue
           let sum: V3 = [0, 0, 0], hits = 0
           for (let axis = 0; axis < 3; axis++)
             for (let k = 0; k < 4; k++) {
@@ -129,9 +141,8 @@ export class MeshBuilder {
       for (let y = 1; y < n[1] - 1; y++)
         for (let x = 1; x < n[0] - 1; x++)
           for (let axis = 0; axis < 3; axis++) {
-            const e = [x, y, z]
-            e[axis]++
-            if (field[at(x, y, z)] < 0 === field[at(e[0], e[1], e[2])] < 0) continue
+            const here = at(x, y, z)
+            if (field[here] < 0 === field[here + (axis === 0 ? 1 : axis === 1 ? n[0] : n[0] * n[1])] < 0) continue
             const q = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, w]) => {
               const c = [x, y, z]
               c[(axis + 1) % 3] -= u
@@ -199,7 +210,9 @@ function glove(m: MeshBuilder, center: V3, side: 1 | -1, elbow: V3) {
     const along = dot(sub(q, wrist), arm)
     const folds = 0.0035 * Math.sin(along * 95 + q[0] * 40) * clamp((along - 0.09) * 14)
     const sleeve = capsule(q, sleeveA, sleeveB, 0.036, 0.066) + folds
-    return Math.min(smin(hand(q), cuff, 0.012), sleeve)
+    // Where the hand is too far away to blend into the cuff, skip its many parts.
+    const fist = len(sub(q, [0.015, -0.02, -0.005])) - 0.115
+    return Math.min(fist > cuff + 0.012 ? cuff : smin(hand(q), cuff, 0.012), sleeve)
   }
   const pts = [center, elbow, add(center, [0.1, 0.09, 0.1]), add(center, [-0.1, -0.1, -0.1])]
   const lo = [0, 1, 2].map((i) => Math.min(...pts.map((p) => p[i])) - 0.02) as V3
