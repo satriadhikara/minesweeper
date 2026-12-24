@@ -13,7 +13,9 @@ pnpm install
 pnpm dev
 ```
 
-Needs a browser with WebGPU, plus a mouse and keyboard. `pnpm build` writes a static site to `dist`. `pnpm test` checks the rules, walking and aiming.
+Needs a browser with WebGPU, plus a mouse and keyboard. `pnpm build` writes a static site to `.cloudflare/output`. `pnpm test` checks the rules, walking, aiming and physics.
+
+`pnpm run deploy` publishes it to Cloudflare Workers, at the domain set in `cloudflare.config.ts`.
 
 ## How to play
 

@@ -6,11 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
-    "test": "vitest run"
+    "preview": "vite preview --outDir .cloudflare/output/v1/workers/default/assets",
+    "test": "vitest run",
+    "deploy": "tsc --noEmit && cf deploy"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@webgpu/types": "^0.1.74",
+    "cf": "^1.4.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
