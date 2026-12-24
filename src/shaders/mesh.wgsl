@@ -1,10 +1,14 @@
 struct Inst {
   model: mat4x4f,
   tint: vec4f,
-  data: vec4f, // x: sign digit, y: drawn in the player's hands, z: phase, w: glow
+  data: vec4f, // x: sign digit or cloth number, y: in the player's hands (1 tool, 2 real size), z: phase, w: glow
 }
 @group(1) @binding(0) var<storage, read> insts: array<Inst>;
 @group(1) @binding(1) var digitT: texture_2d<f32>;
+// Simulated sheets of (CW + 1) x (CH + 1) points. The size matches physics.ts.
+@group(1) @binding(2) var<storage, read> cloths: array<vec4f>;
+const CW = 14;
+const CH = 8;
 
 struct MeshIn {
   @location(0) pos: vec3f,
@@ -23,6 +27,10 @@ struct MeshOut {
   @location(6) local: vec3f,
 }
 
+fn clothAt(sheet: i32, c: i32, r: i32) -> vec3f {
+  return cloths[(sheet * (CH + 1) + clamp(r, 0, CH)) * (CW + 1) + clamp(c, 0, CW)].xyz;
+}
+
 struct Placed { world: vec3f, normal: vec3f }
 fn place(v: MeshIn, id: u32) -> Placed {
   let I = insts[id];
@@ -30,15 +38,11 @@ fn place(v: MeshIn, id: u32) -> Placed {
   var n = v.normal;
   let mat = u32(v.color.w + 0.5);
   if (mat == 3u) {
-    // Cloth: waves run from the pole to the free edge.
-    let u = v.uv.x;
-    let t = F.cam.w * 7.0 + I.data.z;
-    let a = u * 7.5 - t;
-    p.z += (sin(a) * 0.11 + sin(a * 1.9 + v.uv.y * 2.5) * 0.045) * u;
-    p.y -= u * u * 0.13 + sin(a * 0.7) * 0.025 * u;
-    p.x -= u * u * 0.05;
-    let slope = (cos(a) * 0.11 * 7.5 + cos(a * 1.9 + v.uv.y * 2.5) * 0.045 * 14.2) * u;
-    n = normalize(vec3f(-slope, 0.0, 1.0));
+    let s = i32(I.data.x + 0.5);
+    let c = i32(v.uv.x * f32(CW) + 0.5);
+    let r = i32(v.uv.y * f32(CH) + 0.5);
+    p = clothAt(s, c, r);
+    n = normalize(cross(clothAt(s, c + 1, r) - clothAt(s, c - 1, r), clothAt(s, c, r - 1) - clothAt(s, c, r + 1)) + vec3f(0.0, 0.0, 1e-6));
   } else if (mat == 7u) {
     let k = F.cam.w * 1.7 + I.data.z;
     p += vec3f(sin(k + p.x * 0.8), sin(k * 1.4 + p.z) * 0.7, cos(k * 0.9 + p.x)) * 0.07 * smoothstep(5.0, 9.0, p.y) ;
@@ -56,7 +60,7 @@ fn place(v: MeshIn, id: u32) -> Placed {
   o.mat = u32(v.color.w + 0.5);
   o.id = id;
   o.local = v.pos;
-  if (insts[id].data.y > 0.5) { o.pos = F.handViewProj * vec4f(q.world, 1.0); }
+  if (insts[id].data.y == 1.0) { o.pos = F.handViewProj * vec4f(q.world, 1.0); }
   else { o.pos = F.viewProj * vec4f(q.world, 1.0); }
   return o;
 }

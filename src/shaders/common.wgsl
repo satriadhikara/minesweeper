@@ -31,6 +31,8 @@ struct Plot {
 @group(0) @binding(6) var skyT: texture_2d<f32>;
 @group(0) @binding(7) var heightT: texture_2d<f32>;
 @group(0) @binding(8) var<storage, read> plots: array<Plot>;
+@group(0) @binding(9) var reliefT: texture_2d<f32>;
+@group(0) @binding(10) var airT: texture_2d<f32>;
 
 const PI = 3.14159265;
 const PLOT = 2.2;
@@ -49,19 +51,8 @@ fn pcg4(v0: vec4u) -> vec4f {
   return vec4f(v) / 4294967295.0;
 }
 
-/// Clear-sky color without clouds. Also the color distance fades into.
-fn skyBase(d: vec3f) -> vec3f {
-  let y = max(d.y, 0.0);
-  let s = max(dot(d, F.sun.xyz), 0.0);
-  let toSun = 0.5 + 0.5 * dot(normalize(d.xz + 1e-5), normalize(F.sun.xz));
-  let zenith = vec3f(0.035, 0.14, 0.45);
-  let mid = vec3f(0.12, 0.34, 0.75);
-  let horizon = mix(vec3f(0.5, 0.68, 0.86), vec3f(0.98, 0.78, 0.56), pow(toSun, 3.0));
-  var c = mix(mid, zenith, smoothstep(0.08, 0.75, y));
-  c = mix(c, horizon, exp(-y * 9.0));
-  c += vec3f(1.0, 0.66, 0.36) * (pow(s, 9.0) * 0.2 + pow(s, 60.0) * 0.5 + pow(s, 600.0) * 2.6);
-  return c;
-}
+/// Clear-sky color without clouds, at the horizon or above.
+fn skyBase(d: vec3f) -> vec3f { return textureSampleLevel(airT, clampS, skyUV(d), 0.0).rgb; }
 
 fn skyUV(d: vec3f) -> vec2f {
   let e = asin(clamp(d.y, 0.0, 1.0)) / (PI * 0.5);
@@ -71,15 +62,18 @@ fn skyAt(d: vec3f, lod: f32) -> vec3f {
   return textureSampleLevel(skyT, clampS, skyUV(d), lod).rgb;
 }
 
+/// Air between the camera and a point. Blue light scatters most, so distance first
+/// drains the blue out of what lies behind, then replaces it with the color of the sky.
 fn fog(c: vec3f, p: vec3f) -> vec3f {
   let v = p - F.cam.xyz;
   let dist = length(v);
   let d = v / max(dist, 1e-4);
-  let f = 1.0 - exp(-max(dist - 12.0, 0.0) * 0.00042);
+  // Humid air sits low over the sea.
+  let thick = 1.0 / (1.0 + max(p.y + 20.0, 0.0) * 0.0028);
+  let through = exp(-max(dist - 12.0, 0.0) * vec3f(0.8, 1.15, 1.9) * 1.35e-4 * thick);
   let glow = pow(max(dot(d, F.sun.xyz), 0.0), 5.0);
   let near = (1.0 - exp(-dist * 0.006)) * 0.07 * glow;
-  let col = skyBase(normalize(vec3f(d.x, 0.045, d.z)));
-  return mix(c, col * 0.92, f) + SUN * 0.12 * near;
+  return c * through + skyBase(normalize(vec3f(d.x, 0.05, d.z))) * vec3f(0.78, 0.86, 0.95) * (1.0 - through) + SUN * 0.12 * near;
 }
 
 fn ambient(n: vec3f) -> vec3f {
@@ -136,14 +130,38 @@ fn scorch(p: vec2f) -> vec2f {
   return vec2f(s, h);
 }
 
+// Land textures cover a square of LAND meters each way from the field. Texel size
+// grows with distance, like the size of a pixel does.
+const LAND = 4400.0;
+const LAND_SIZE = 2048.0;
+fn landUV(p: vec2f) -> vec2f { return sign(p) * sqrt(abs(p) / LAND) * 0.5 + 0.5; }
+fn landAt(uv: vec2f) -> vec2f {
+  let u = uv * 2.0 - 1.0;
+  return u * abs(u) * LAND;
+}
 fn terrainY(p: vec2f) -> f32 {
-  let u = sign(p) * sqrt(abs(p) / 900.0) * 0.5 + 0.5;
-  let t = clamp(u * 640.0 - 0.5, vec2f(0.0), vec2f(638.0));
+  let t = clamp(landUV(p) * LAND_SIZE - 0.5, vec2f(0.0), vec2f(LAND_SIZE - 2.0));
   let i = vec2i(t);
   let f = fract(t);
   let a = mix(textureLoad(heightT, i, 0).r, textureLoad(heightT, i + vec2i(1, 0), 0).r, f.x);
   let b = mix(textureLoad(heightT, i + vec2i(0, 1), 0).r, textureLoad(heightT, i + vec2i(1, 1), 0).r, f.x);
   return mix(a, b, f.y);
+}
+/// xy: normal.xz, z: sun visibility, w: sky visibility.
+fn reliefAt(p: vec2f) -> vec4f { return textureSampleLevel(reliefT, clampS, landUV(p), 0.0); }
+
+struct Tree { pos: vec3f, size: f32, kind: f32, tint: f32, sun: f32, sky: f32 }
+const TREE_GRID = 480u;
+/// How densely trees grow, 0 to 1: jungle on the mountains, groves on the hills.
+fn forest(p: vec2f, y: f32, ny: f32) -> f32 {
+  let n = textureSampleLevel(noiseT, samp, p * 0.0031, 0.0);
+  let m = textureSampleLevel(noiseT, samp, p * 0.017, 0.0);
+  let west = smoothstep(60.0, 170.0, -p.x - p.y * 0.12 + (n.r - 0.5) * 130.0 + (m.g - 0.5) * 50.0);
+  let grove = smoothstep(0.52, 0.66, n.g * 0.75 + m.r * 0.25) * smoothstep(60.0, 110.0, length(p));
+  let isle = step(p.y, -900.0);
+  // Too steep for roots; thinner on exposed crests.
+  let hold = smoothstep(0.3, 0.66, ny + (m.b - 0.5) * 0.3);
+  return max(max(west, grove), isle) * hold * mix(1.0, 0.55, smoothstep(260.0, 620.0, y + (n.b - 0.5) * 200.0));
 }
 
 fn dither(p: vec2f) -> f32 {

@@ -18,6 +18,8 @@ fn tap(uv: vec2f) -> vec3f { return textureSampleLevel(srcT, clampS, uv, 0.0).rg
   }
   return vec4f(c, 1.0);
 }
+/// Halves a texture and keeps its alpha.
+@fragment fn shrink(in: FullOut) -> @location(0) vec4f { return textureSampleLevel(srcT, clampS, in.uv, 0.0); }
 @fragment fn up(in: FullOut) -> @location(0) vec4f {
   let t = P.a.xy;
   var c = tap(in.uv) * 0.25;

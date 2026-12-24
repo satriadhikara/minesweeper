@@ -8,45 +8,69 @@
   return vec4f(c, 12000.0);
 }
 
-struct TerrainOut {
-  @builtin(position) pos: vec4f,
-  @location(0) world: vec3f,
-  @location(1) normal: vec3f,
-}
-@vertex fn terrainVS(@location(0) p: vec3f, @location(1) n: vec3f) -> TerrainOut {
+struct TerrainOut { @builtin(position) pos: vec4f, @location(0) world: vec3f }
+@vertex fn terrainVS(@location(0) p: vec2f) -> TerrainOut {
   var o: TerrainOut;
-  o.world = p;
-  if (dot(p.xz, p.xz) < 400.0) { o.world.y += scorch(p.xz).y; }
-  o.normal = n;
+  o.world = vec3f(p.x, terrainY(p), p.y);
+  if (dot(p, p) < 400.0) { o.world.y += scorch(p).y; }
   o.pos = F.viewProj * vec4f(o.world, 1.0);
+  return o;
+}
+
+/// Treetops seen from afar, one rounded crown per cell. xy: normal, z: light, w: hue.
+fn crowns(p: vec2f) -> vec4f {
+  let i = floor(p);
+  var best = 9.0;
+  var o = vec4f(0.0);
+  for (var a = -1; a <= 1; a++) { for (var b = -1; b <= 1; b++) {
+    let c = i + vec2f(f32(a), f32(b));
+    let h = pcg4(vec4u(bitcast<vec2u>(vec2i(c)), 3u, 8u));
+    let v = p - c - h.xy;
+    let d = dot(v, v) / mix(0.55, 1.25, h.z);
+    if (d < best) { best = d; o = vec4f(v * 1.5, 0.0, h.w); }
+  } }
+  o.z = 1.0 - smoothstep(0.05, 0.75, best);
   return o;
 }
 
 @fragment fn terrainFS(in: TerrainOut) -> @location(0) vec4f {
   let p = in.world;
   let dist = distance(p, F.cam.xyz);
-  let dx = dpdx(p);
-  let dy = dpdy(p);
-  let flat = normalize(cross(dy, dx));
+  let facet = normalize(cross(dpdy(p), dpdx(p)));
   let n1 = textureSample(noiseT, samp, mat2x2f(0.8, 0.6, -0.6, 0.8) * p.xz * 0.173);
   let n2 = textureSample(noiseT, samp, p.xz * 0.057);
   let n3 = textureSample(noiseT, samp, p.xz * 0.0068);
   let fine = textureSample(noiseT, samp, mat2x2f(0.28, 0.96, -0.96, 0.28) * p.xz * 0.71);
-  let side = textureSample(noiseT, samp, vec2f(p.x + p.z, p.y * 0.55) * 0.05);
-  let sideFine = textureSample(noiseT, samp, vec2f(p.x - p.z, p.y * 0.8) * 0.21);
-  let crown = textureSample(noiseT, samp, (p.xz + vec2f(p.y * 0.7, -p.y * 0.5)) * 0.021);
-  let leafy = textureSample(noiseT, samp, (p.xz + vec2f(-p.y * 0.6, p.y * 0.8)) * 0.083);
+  // Rock is mapped onto its walls from both sides, so it never smears downhill.
+  // Two sizes and a slow warp keep the noise from repeating across a face.
+  let warp = (n3.rg - 0.5) * 0.3;
+  let wallX = textureSample(noiseT, samp, vec2f(p.z * 0.93 + p.y * 0.3, p.y * 0.6 - p.z * 0.35) * 0.0091 + warp);
+  let wallZ = textureSample(noiseT, samp, vec2f(p.x * 0.93 + p.y * 0.3, p.y * 0.6 - p.x * 0.35) * 0.0091 + warp);
+  let grainX = textureSample(noiseT, samp, vec2f(p.z * 0.8 + p.y * 0.36, p.y * 0.46 - p.z * 0.52) * 0.047 + warp * 1.3);
+  let grainZ = textureSample(noiseT, samp, vec2f(p.x * 0.8 + p.y * 0.36, p.y * 0.46 - p.x * 0.52) * 0.047 + warp * 1.3);
+  let streakX = textureSample(noiseT, samp, vec2f(p.z * 0.021, p.y * 0.0016) + warp * 0.25);
+  let streakZ = textureSample(noiseT, samp, vec2f(p.x * 0.021, p.y * 0.0016) + warp * 0.25);
 
-  var n = normalize(in.normal);
+  let chipX = textureSample(noiseT, samp, vec2f(p.z * 0.57 - p.y * 0.45, p.y * 0.4 + p.z * 0.76) * 0.113 - warp);
+  let chipZ = textureSample(noiseT, samp, vec2f(p.x * 0.57 - p.y * 0.45, p.y * 0.4 + p.x * 0.76) * 0.113 - warp);
+
+  let land = reliefAt(p.xz);
+  let r = length(p.xz);
+  let ny = sqrt(max(1.0 - dot(land.xy, land.xy), 0.0));
+  let form = normalize(mix(vec3f(0.0, 1.0, 0.0), vec3f(land.x, ny, land.y), smoothstep(12.0, 30.0, r)));
+  let side = land.x * land.x / max(dot(land.xy, land.xy), 1e-4);
+  let wall = mix(wallZ, wallX, side);
+  let grain = mix(grainZ, grainX, side);
+  let streak = mix(streakZ, streakX, side);
+  let chip = mix(chipZ, chipX, side);
+  // Creases in the noise become cracks and overhangs in the rock.
+  let crack = smoothstep(0.02, 0.3, grain.a) * mix(0.45, 1.0, smoothstep(0.0, 0.35, chip.a));
   let near = 1.0 - smoothstep(16.0, 60.0, dist);
-  // Bump from the noise slopes: coarse for mountains, fine for soil.
-  let far = smoothstep(80.0, 400.0, dist);
+  let away = smoothstep(60.0, 200.0, dist);
   let bump = vec3f(n3.r - n3.g + (n2.r - n2.g) * 0.7, 0.0, n3.b - n3.a * 0.6 + (n2.g - n2.a) * 0.7);
-  n = normalize(n + bump * mix(0.18, 0.55, far) + vec3f(crown.r - crown.g, 0.0, crown.b - crown.r) * 0.85 * far + vec3f(fine.r - 0.5, 0.0, fine.g - 0.5) * 0.7 * near);
-
-  let slope = 1.0 - in.normal.y;
+  var n = normalize(form + bump * mix(0.18, 0.3, away) + vec3f(fine.r - 0.5, 0.0, fine.g - 0.5) * 0.7 * near);
   let burn = scorch(p.xz);
-  if (dot(p.xz, p.xz) < 400.0 && burn.x > 0.0) { n = normalize(mix(n, flat, 0.75)); }
+  if (r < 20.0 && burn.x > 0.0) { n = normalize(mix(n, facet, 0.75)); }
 
   // Soil and straw under the grass.
   let soil = mix(vec3f(0.085, 0.055, 0.032), vec3f(0.2, 0.14, 0.075), n1.r * 0.6 + fine.b * 0.5);
@@ -58,27 +82,38 @@ struct TerrainOut {
   let outside = smoothstep(HALF - 0.2, HALF + 1.0, field);
   var alb = mix(ground, turf, outside * mix(0.55, 1.0, smoothstep(14.0, 45.0, dist)));
 
-  // Mountains: jungle green with bare streaks on the steepest walls.
-  let jungle = mix(vec3f(0.022, 0.06, 0.014), vec3f(0.1, 0.16, 0.03), sat(n3.r * 0.9 + n2.g * 0.6 - 0.35 + n.y * 0.25));
-  // Tree crowns: billowed noise reads as canopy from a distance.
-  let canopy = jungle * (0.3 + 1.15 * crown.a) * (0.55 + 0.8 * leafy.a);
-  alb = mix(alb, canopy, smoothstep(60.0, 200.0, length(p.xz)));
-  let rock = mix(vec3f(0.07, 0.05, 0.04), vec3f(0.27, 0.19, 0.135), side.r * 0.75 + sideFine.g * 0.4);
-  let mossy = mix(rock, vec3f(0.06, 0.09, 0.025), smoothstep(0.5, 0.75, n2.g + n.y * 0.25) * 0.7);
-  let isRock = smoothstep(0.34, 0.6, slope + (side.g - 0.5) * 0.35);
-  alb = mix(alb, mossy, isRock * mix(1.0, 0.62, far));
+  // Forest floor between the trees, and treetops where trees are too far to draw.
+  let wood = forest(p.xz, p.y, ny) * smoothstep(50.0, 90.0, r);
+  let top = crowns(p.xz * 0.115);
+  let few = smoothstep(1900.0, 2700.0, dist) * smoothstep(9.0, 3.0, dist * F.fwd.w * 0.115 * 10.0);
+  let leaf = mix(vec3f(0.026, 0.055, 0.013), vec3f(0.07, 0.115, 0.026), sat(top.w * 0.5 * few + n3.r * 0.6 + n2.g * 0.3 - 0.1));
+  alb = mix(alb, leaf * mix(0.55, 0.35 + 0.85 * top.z, few), smoothstep(0.05, 0.5, wood));
+  // Fern and moss hold on where trees cannot; the steepest faces are bare basalt.
+  let high = smoothstep(75.0, 220.0, r);
+  let steep = smoothstep(0.78, 0.5, ny + (wall.g - 0.5) * 0.3) * high;
+  let fern = mix(vec3f(0.036, 0.066, 0.015), vec3f(0.082, 0.112, 0.029), sat(wall.r * 0.8 + grain.g * 0.5 - 0.15)) * (0.35 + 0.55 * crack + 0.75 * smoothstep(0.3, 0.75, chip.g));
+  alb = mix(alb, fern, steep * (1.0 - wood * 0.6));
+  // Old lava flows lie in bands, stained by the water that runs over them.
+  let band = textureSample(noiseT, samp, vec2f(0.31 + side * 0.4 + (p.x + p.z) * 0.0004, p.y * 0.011 + warp.x * 0.35)).r;
+  let stone = mix(vec3f(0.045, 0.04, 0.036), vec3f(0.15, 0.13, 0.108), sat(smoothstep(0.3, 0.7, grain.r) * 0.5 + chip.r * 0.35 + band * 0.5 - 0.25)) * mix(0.45, 1.25, smoothstep(0.25, 0.7, streak.r)) * mix(0.4, 1.1, crack);
+  let bare = smoothstep(0.37, 0.28, ny + (streak.g - 0.5) * 0.75 + (wall.a - 0.4) * 0.35 + (grain.g - 0.5) * 0.22 + (chip.g - 0.5) * 0.2) * high;
+  let shoreRock = smoothstep(0.8, 0.55, ny) * smoothstep(20.0, 40.0, r) * (1.0 - high);
+  let rock = max(bare, shoreRock);
+  alb = mix(alb, stone, rock);
   let beach = smoothstep(SEA + 6.0, SEA + 1.5, p.y + n2.r * 3.0);
-  alb = mix(alb, vec3f(0.5, 0.4, 0.27), beach);
+  alb = mix(alb, mix(vec3f(0.5, 0.4, 0.27), stone * 0.7, smoothstep(0.85, 0.6, ny)), beach);
   alb = mix(alb, vec3f(0.018, 0.014, 0.012) * (0.7 + fine.r), burn.x * 0.92);
+  let leafy = smoothstep(0.05, 0.5, wood) * few * (1.0 - rock);
+  n = normalize(n + vec3f(top.x, 0.0, top.y) * 0.9 * leafy + vec3f(land.y, 0.0, -land.x) * ((grain.r - 0.5) * 1.8 + (chip.r - 0.5) * 1.6) * max(rock, steep * 0.6) + vec3f(0.0, (chip.a - 0.4) * 1.2 + (grain.a - 0.45) * 0.8, 0.0) * max(rock, steep * 0.4));
 
-  let sh = shadow(p, in.normal, 4.5, dither(in.pos.xy)) * cloudShade(p);
+  let sh = shadow(p, form, 4.5, dither(in.pos.xy)) * cloudShade(p) * mix(1.0, land.z, smoothstep(40.0, 80.0, r));
   let L = F.sun.xyz;
   let nl = sat(dot(n, L));
   // Tall grass blocks most of the sky around a cut plot.
-  let ao = mix(0.62, 1.0, outside) * mix(1.0, 0.6 + 0.6 * n2.r, far);
+  let ao = mix(0.62, 1.0, outside) * mix(1.0, land.w, smoothstep(40.0, 80.0, r)) * mix(1.0, 0.45 + 0.55 * top.z, leafy);
   var c = alb * (SUN * nl * sh + ambient(n) * ao);
   let v = normalize(F.cam.xyz - p);
-  c += alb * SUN * 0.3 * pow(sat(dot(-v, L)), 4.0) * sh * far * (1.0 - isRock);
+  c += alb * SUN * 0.3 * pow(sat(dot(-v, L)), 4.0) * sh * away * (1.0 - rock);
   c += alb * blastLight(p, n);
   if (field < HALF) {
     let cell = vec2i(floor((p.xz + HALF) / PLOT));
@@ -128,7 +163,7 @@ struct SeaOut { @builtin(position) pos: vec4f, @location(0) world: vec3f }
   let R = normalize(vec3f(R0.x, abs(R0.y) + 0.015, R0.z));
   let fres = 0.02 + 0.98 * pow(1.0 - sat(dot(n, v)), 5.0) * 0.82;
   let depth = SEA - terrainY(p.xz);
-  let inMap = step(max(abs(p.x), abs(p.z)), 880.0);
+  let inMap = step(max(abs(p.x), abs(p.z)), LAND * 0.98);
   let shallow = (1.0 - smoothstep(0.0, 19.0, depth)) * inMap;
   let deep = mix(vec3f(0.004, 0.062, 0.125), vec3f(0.008, 0.115, 0.17), big.g);
   var water = mix(deep, vec3f(0.03, 0.36, 0.36), shallow * 0.85);

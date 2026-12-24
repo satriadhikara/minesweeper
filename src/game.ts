@@ -1,8 +1,10 @@
 import { Board, CELLS, COLS, MINES, type Status } from './board'
 import { Effects } from './effects'
-import { add, chain, clamp, lerp, mul, norm, rotX, rotY, rotZ, scale, smooth, translate, type M4, type V3 } from './math'
+import { add, chain, clamp, lerp, mix3, mul, norm, rotX, rotY, rotZ, scale, smooth, translate, type M4, type V3 } from './math'
+import { BURIED, FlagBody, POLE, SignBody, STEP } from './physics'
 import { aim, cellAt, cellCenter, EYE, Player, signHeight } from './player'
 import { HALF, PLOT, SUN_DIR, cameraMatrix, type Camera, type Instance, type PlotState, type Renderer } from './renderer'
+import { terrainHeight } from './terrain'
 import type { Sound } from './audio'
 
 export type Mode = 'intro' | 'sky' | 'dive' | 'ground' | 'rise' | 'thrown'
@@ -11,6 +13,32 @@ const REACH = 3.7
 const SUN_YAW = -Math.atan2(SUN_DIR[0], -SUN_DIR[2])
 
 interface Move { from: Camera; to: () => Camera; start: number; dur: number; ease: (k: number) => number; done?: () => void }
+interface Flag {
+  body: FlagBody
+  cell: number
+  /** How far it leans back for a reader in the sky. */
+  lean: number
+  /** When it starts to shrink away. */
+  gone: number
+  /** Where the hand took hold of it to pull it out. */
+  grab?: { foot: V3; top: V3 }
+}
+interface Reach { start: number; pull: boolean; cell: number; flag: Flag }
+/** Seconds into the gesture when the hand lets go of a flag, or takes hold of one. */
+const RELEASE = 0.34
+const GRAB = 0.13
+const REACH_TIME = 0.62
+/** The fist holds the pole this far above its foot. */
+const HOLD_AT = 0.95
+/** Flags stream downwind. */
+const WIND: V3 = [0.864, 0, 0.503]
+const FLAG_YAW = -Math.atan2(WIND[2], WIND[0])
+/** Meters per second, as in the grass shader. */
+const SHOCK_SPEED = 24
+/** Signs closer to a blast than this are torn out. */
+const TEAR = 2.7
+/** Shortest turn from one heading to another. */
+const turn = (a: number, b: number) => Math.atan2(Math.sin(b - a), Math.cos(b - a))
 interface Swing { start: number; cell: number; wide: boolean; landed: boolean }
 
 export interface GameEvents {
@@ -34,12 +62,18 @@ export class Game {
 
   private effects = new Effects()
   private plots: PlotState[] = []
-  private flags = new Map<number, { up: number; down: number }>()
+  private flags = new Map<number, Flag>()
+  /** Flags that were pulled out or knocked over by a new field. */
+  private litter: Flag[] = []
+  /** Signs shaken by a blast: lean and its speed, each along x and z. */
+  private signs = new Map<number, { lean: [number, number]; vel: [number, number] }>()
+  private torn = new Map<number, { body: SignBody; size: number; digit: number; gone: number }>()
   private blasts: { pos: V3; time: number }[] = []
   private queue: { at: number; run: () => void }[] = []
   private camera: Camera
   private move?: Move
   private swing?: Swing
+  private reach?: Reach
   private wall = 0
   private shake = 0
   private shock = 0
@@ -146,9 +180,15 @@ export class Game {
   rise() {
     if (this.mode !== 'ground') return
     this.swing = undefined
+    this.dropReach()
     this.sound.whoosh(0.8)
     this.setMode('rise')
     this.fly(this.skyShot, 0.95, (k) => 1 - (1 - k) ** 3, () => this.setMode('sky'))
+  }
+
+  private dropReach() {
+    this.letGo()
+    this.reach = undefined
   }
 
   /** Leaves the sky for the spot the player last stood on. */
@@ -161,6 +201,7 @@ export class Game {
 
   toSky() {
     this.swing = undefined
+    this.dropReach()
     if (this.mode === 'sky') return
     this.setMode('rise')
     this.fly(this.skyShot, 1.2, (k) => smooth(0, 1, k), () => this.setMode('sky'))
@@ -170,6 +211,7 @@ export class Game {
   strike() {
     if (this.mode !== 'ground' || this.paused || this.board.status !== 'live') return
     if (this.swing && this.wall - this.swing.start < 0.46) return
+    this.dropReach()
     const wide = this.target >= 0 && this.board.canSweep(this.target)
     this.swing = { start: this.wall, cell: this.target, wide, landed: false }
     this.sound.swing()
@@ -178,11 +220,79 @@ export class Game {
   /** Right click on the ground. */
   flag() {
     const i = this.target
-    if (this.mode !== 'ground' || this.paused || i < 0 || !this.board.toggleFlag(i)) return
-    const up = this.board.cells[i] === 'flagged'
-    if (up) this.flags.set(i, { up: this.time, down: NEVER })
-    else this.flags.get(i)!.down = this.time
-    this.sound.flag(up)
+    if (this.mode !== 'ground' || this.paused || i < 0 || (this.swing && !this.swing.landed)) return
+    if (!this.board.toggleFlag(i)) return
+    // The board changes at once; the hand only has to catch up.
+    this.dropReach()
+    const old = this.flags.get(i)
+    if (this.board.cells[i] === 'flagged') {
+      const { foot, top } = this.fistPole(false, 0)
+      const flag: Flag = { body: new FlagBody(foot, top, WIND), cell: i, lean: 0, gone: NEVER }
+      this.reach = { start: this.time, pull: false, cell: i, flag }
+      this.flags.set(i, flag)
+    } else if (old) {
+      this.flags.delete(i)
+      this.litter.push(old)
+      this.reach = { start: this.time, pull: true, cell: i, flag: old }
+    }
+  }
+
+  /** Opens the fist. A flag on its way to the ground flies there; one just pulled out is dropped. */
+  private letGo() {
+    const r = this.reach
+    if (!r) return
+    const { body } = r.flag
+    if (r.pull) {
+      if (r.flag.gone < NEVER) return
+      body.topple([WIND[0] * 1.2, 0, WIND[2] * 1.2])
+      r.flag.gone = this.time + 0.8
+    } else if (body.state === 'held') body.launch(cellCenter(r.cell))
+  }
+
+  /** Moves the pole along with the fist. */
+  private carry(r: Reach) {
+    const age = this.time - r.start
+    const { flag } = r
+    const { foot, top } = this.fistPole(r.pull, age)
+    if (!r.pull) {
+      if (age >= RELEASE) this.letGo()
+      else flag.body.hold(foot, top)
+    } else if (age >= GRAB) {
+      if (!flag.grab) {
+        flag.grab = { foot: flag.body.foot, top: flag.body.top }
+        this.sound.flag(false)
+      }
+      const k = smooth(GRAB, REACH_TIME - RELEASE, age)
+      flag.body.hold(mix3(flag.grab.foot, foot, k), mix3(flag.grab.top, top, k))
+      if (age >= REACH_TIME) flag.gone = this.time - 1
+    }
+    if (age >= REACH_TIME) this.reach = undefined
+  }
+
+  /** The hand in view space: position, then how far the pole tips toward the player. */
+  private handPose(pull: boolean, age: number): [number, number, number, number] {
+    // A lance swung up from below, then thrust down at the plot.
+    const keys: [number, number, number, number, number][] = [
+      [0, -0.5, -1.0, -0.5, -1.1], [0.15, -0.3, -0.42, -0.6, -0.85], [0.21, -0.3, -0.36, -0.54, -0.95],
+      [RELEASE, -0.1, -0.34, -0.98, -0.25], [0.42, -0.1, -0.38, -0.96, -0.25], [REACH_TIME, -0.5, -1.0, -0.5, -0.6],
+    ]
+    const t = clamp(pull ? REACH_TIME - age : age, 0, REACH_TIME - 1e-4)
+    const i = keys.findIndex((k) => k[0] > t)
+    const a = keys[i - 1], b = keys[i]
+    const k = smooth(0, 1, (t - a[0]) / (b[0] - a[0]))
+    return [1, 2, 3, 4].map((j) => lerp(a[j], b[j], k)) as [number, number, number, number]
+  }
+
+  private handMatrix(pull: boolean, age: number): M4 {
+    const [x, y, z, tip] = this.handPose(pull, age)
+    return chain(cameraMatrix(this.shaken()), translate(x, y - this.dip * 0.4, z), rotX(tip))
+  }
+
+  /** Both ends of a pole in the fist, in the world. */
+  private fistPole(pull: boolean, age: number) {
+    const m = this.handMatrix(pull, age)
+    const at = (y: number): V3 => [m[4] * y + m[12], m[5] * y + m[13], m[6] * y + m[14]]
+    return { foot: at(-HOLD_AT), top: at(POLE - HOLD_AT) }
   }
 
   private impact(s: Swing) {
@@ -223,8 +333,7 @@ export class Game {
       this.blasts.push({ pos, time: at })
       this.effects.explode(pos, at)
       if (this.plots[m].cutT === NEVER) Object.assign(this.plots[m], { origin: [pos[0], pos[2]], cutT: at, blown: true })
-      const f = this.flags.get(m)
-      if (f) f.down = Math.min(f.down, at)
+      this.shockwave(pos, at)
       this.queue.push({
         at, run: () => {
           this.sound.boom(k < hit.length ? 1 : 0.55)
@@ -244,11 +353,50 @@ export class Game {
     })
   }
 
+  /** Lets a blast reach every flag and sign when its shock front does. */
+  private shockwave(pos: V3, at: number) {
+    const from: V3 = [pos[0], -0.3, pos[2]]
+    for (const f of this.flags.values()) {
+      const d = Math.hypot(f.body.foot[0] - pos[0], f.body.foot[2] - pos[2])
+      this.queue.push({ at: at + d / SHOCK_SPEED, run: () => f.body.blast(from, 22) })
+    }
+    for (let i = 0; i < CELLS; i++) {
+      const c = cellCenter(i)
+      const dx = c[0] - pos[0], dz = c[2] - pos[2], d = Math.hypot(dx, dz)
+      if (this.board.cells[i] !== 'open' || !this.board.count(i)) continue
+      this.queue.push({
+        at: at + d / SHOCK_SPEED, run: () => {
+          if (this.torn.has(i)) return
+          const push = 24 / (d + 0.8), x = dx / (d || 1), z = dz / (d || 1)
+          if (d > TEAR) {
+            const s = this.signs.get(i) ?? { lean: [0, 0], vel: [0, 0] }
+            s.vel = [s.vel[0] + x * push * 2.4, s.vel[1] + z * push * 2.4]
+            this.signs.set(i, s)
+            return
+          }
+          const sign = this.signPose(i)
+          if (!sign) return
+          const r = () => Math.random() - 0.5
+          const body = new SignBody(sign.model, 0.31, [x * push * 0.75 + r() * 2, 5 + push * 0.45 + r() * 2, z * push * 0.75 + r() * 2], [z * push * 1.3 + r() * 6, r() * 14, -x * push * 1.3 + r() * 6])
+          this.torn.set(i, { body, size: sign.size, digit: this.board.count(i), gone: NEVER })
+        },
+      })
+    }
+  }
+
   private win() {
     const seconds = this.clock
     let n = 0
-    for (const m of this.board.mines)
-      if (!this.flags.has(m) || this.flags.get(m)!.down < NEVER) this.flags.set(m, { up: this.time + 0.5 + n++ * 0.12, down: NEVER })
+    for (const m of this.board.mines) {
+      if (this.flags.has(m)) continue
+      this.later(0.3 + n++ * 0.12, () => {
+        const c = cellCenter(m)
+        const foot: V3 = [c[0], c[1] - BURIED, c[2]]
+        const body = new FlagBody(foot, add(foot, [0, POLE, 0]), WIND)
+        body.drop(4.5)
+        this.flags.set(m, { body, cell: m, lean: 0, gone: NEVER })
+      })
+    }
     this.effects.seeds(this.time + 0.4)
     this.later(0.35, () => this.sound.win())
     this.later(1.3, () => {
@@ -263,12 +411,21 @@ export class Game {
   /** Grows a new field over the old one. */
   regrow() {
     this.board = new Board()
+    this.dropReach()
     this.queue = []
     this.blasts = []
     this.effects.clear()
     this.clock = 0
     this.grey = 0
-    for (const f of this.flags.values()) f.down = Math.min(f.down, this.time)
+    for (const f of this.flags.values()) {
+      const a = Math.random() * 7
+      f.body.topple([Math.cos(a) * 2, 0, Math.sin(a) * 2])
+      f.gone = Math.min(f.gone, this.time + 0.7)
+      this.litter.push(f)
+    }
+    this.flags.clear()
+    this.signs.clear()
+    for (const s of this.torn.values()) s.gone = this.time
     this.plots.forEach((p) => {
       if (p.cutT < NEVER) p.growT = this.time
       p.cutT = NEVER
@@ -333,6 +490,8 @@ export class Game {
     }
 
     this.updateCamera()
+    if (this.reach) this.carry(this.reach)
+    this.simulate(sim)
     this.updateTarget(dt)
     this.renderer.render({
       camera: this.shaken(), time: this.time, wall: this.wall, sky: this.skyness,
@@ -346,6 +505,46 @@ export class Game {
     })
   }
 
+  /** Moves everything that is loose, springy or made of cloth. */
+  private simulate(dt: number) {
+    if (dt <= 0) return
+    const t = this.time
+    const air = (p: V3): V3 => {
+      const along = p[0] * WIND[0] + p[2] * WIND[2]
+      const gust = 4.1 + Math.sin(t * 0.9 - along * 0.22) * 1.5 + Math.sin(t * 2.3 - along * 0.5) * 0.6
+      return [WIND[0] * gust, 0, WIND[2] * gust]
+    }
+    // The same craters the terrain shader digs.
+    const pits = this.blasts.filter((b) => b.time <= t).slice(0, 12)
+    const ground = (x: number, z: number) => {
+      let y = Math.hypot(x, z) < 13 ? 0 : terrainHeight(x, z)
+      for (const { pos } of pits) {
+        const d = Math.hypot(x - pos[0], z - pos[2])
+        if (d < 3) y += 0.2 * Math.exp(-((d - 1.35) ** 2) * 7) - 0.55 * Math.exp(-d * d * 1.5)
+      }
+      return y
+    }
+    const n = Math.min(8, Math.ceil(dt / STEP - 1e-6)), h = Math.min(dt / n, STEP)
+    this.litter = this.litter.filter((f) => t < f.gone + 0.3)
+    for (const [i, s] of this.torn) if (t > s.gone + 0.3) this.torn.delete(i)
+    for (const f of [...this.flags.values(), ...this.litter]) {
+      const before = f.body.state
+      for (let i = 0; i < n; i++) f.body.step(air, ground, h, n - i)
+      if (before === 'air' && f.body.state === 'stuck' && this.mode === 'ground') this.sound.flag(true)
+      // A flag knocked loose returns to where it really is.
+      const high = smooth(7, 20, this.camera.pos[1])
+      f.lean = f.body.state === 'loose' ? f.lean * Math.exp(-dt * 7) : high
+    }
+    for (let i = 0; i < n; i++) {
+      for (const s of this.torn.values()) s.body.step(ground, h)
+      for (const s of this.signs.values())
+        for (const k of [0, 1]) {
+          s.vel[k] += (-s.lean[k] * 620 - s.vel[k] * 5) * h
+          s.lean[k] += s.vel[k] * h
+        }
+    }
+  }
+
   private updateCamera() {
     const m = this.move
     if (!m) {
@@ -354,12 +553,11 @@ export class Game {
     }
     const k = clamp((this.wall - m.start) / m.dur)
     const e = m.ease(k), to = m.to()
-    const turn = ((((to.yaw - m.from.yaw + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI
     // Height leads on the way up and lags on the way down, which bends the path.
     const ey = to.pos[1] > m.from.pos[1] ? e : e * e * 0.4 + e * 0.6
     this.camera = {
       pos: [lerp(m.from.pos[0], to.pos[0], e), lerp(m.from.pos[1], to.pos[1], ey), lerp(m.from.pos[2], to.pos[2], e)],
-      yaw: m.from.yaw + turn * e, pitch: lerp(m.from.pitch, to.pitch, e),
+      yaw: m.from.yaw + turn(m.from.yaw, to.yaw) * e, pitch: lerp(m.from.pitch, to.pitch, e),
       roll: lerp(m.from.roll, to.roll, e) + (this.mode === 'thrown' ? Math.sin(k * 7) * (1 - k) ** 2 * 0.6 : 0),
       fov: lerp(m.from.fov, to.fov, e) + Math.sin(Math.PI * k) * (this.mode === 'dive' || this.mode === 'thrown' ? 0.22 : 0),
     }
@@ -401,51 +599,81 @@ export class Game {
 
   private props(): Instance[] {
     const out = [...this.scenery]
-    const cam = this.camera
     const t = this.time
-    const big = lerp(0.7, 2.05, smooth(6, 20, cam.pos[1]))
     for (let i = 0; i < CELLS; i++) {
-      if (this.board.cells[i] !== 'open') continue
-      const n = this.board.count(i)
-      if (!n) continue
-      const c = cellCenter(i), p = this.plots[i]
-      const age = t - p.cutT - Math.hypot(c[0] - p.origin[0], c[2] - p.origin[1]) * 0.062 - 0.28
-      if (age < 0 || this.blasts.some((b) => t > b.time && Math.hypot(b.pos[0] - c[0], b.pos[2] - c[2]) < 2.5)) continue
-      const pop = 1 - Math.exp(-age * 7) * Math.cos(age * 13)
-      const dx = cam.pos[0] - c[0], dy = cam.pos[1] - signHeight, dz = cam.pos[2] - c[2]
-      const flatD = Math.hypot(dx, dz)
-      // Signs turn to face the reader, and lie back for a reader in the sky.
-      const yaw = lerp(Math.atan2(dx, dz), cam.yaw, smooth(6, 16, cam.pos[1]))
-      const tilt = Math.atan2(dy, flatD) * smooth(-0.2, 1.1, Math.atan2(dy, flatD))
-      const close = this.mode === 'ground' ? smooth(0.45, 0.95, flatD) : 1
-      const s = pop * big * (0.35 + 0.65 * close)
-      out.push({ mesh: 'sign', model: chain(translate(c[0], (signHeight - 0.12 * (1 - smooth(6, 20, cam.pos[1]))) * Math.min(1.05, pop) * close, c[2]), rotY(yaw), rotX(-tilt), scale(s)), digit: n, phase: i * 0.37 })
-      out.push({ mesh: 'stake', model: chain(translate(c[0] - Math.sin(yaw) * 0.03, 0, c[2] - Math.cos(yaw) * 0.03), scale(1, clamp(pop, 0, 1.1) * close, 1)) })
-    }
-    for (const [i, f] of this.flags) {
-      const c = cellCenter(i)
-      const age = t - f.up
-      if (age < 0) continue
-      const gone = clamp((t - f.down) / 0.22)
-      if (gone >= 1) {
-        this.flags.delete(i)
+      const torn = this.torn.get(i)
+      if (torn) {
+        const size = torn.size * (1 - clamp((t - torn.gone) / 0.3))
+        const m = torn.body.matrix(size)
+        out.push({ mesh: 'sign', model: m, digit: torn.digit, phase: i * 0.37 })
+        out.push({ mesh: 'stake', model: chain(m, translate(0, -signHeight, -0.03)) })
         continue
       }
-      // Drops in from above, sinks, and shivers to rest.
-      const fallIn = age < 0.14 ? (1 - age / 0.14) * 2.2 : 0
-      const wob = age > 0.14 ? Math.exp(-(age - 0.14) * 6) * Math.sin((age - 0.14) * 34) * 0.09 : 0
+      const s = this.signPose(i)
+      if (!s) continue
+      out.push({ mesh: 'sign', model: s.model, digit: this.board.count(i), phase: i * 0.37 }, { mesh: 'stake', model: s.stake })
+    }
+    for (const f of [...this.flags.values(), ...this.litter]) {
+      const { body, lean } = f
+      const c = cellCenter(f.cell)
+      const k = 1 - clamp((t - f.gone) / 0.3)
+      if (k <= 0) continue
       // Seen from the sky, flags lean back and shorten, so the cloth faces up
       // and lies right over its own plot.
-      const high = smooth(7, 20, cam.pos[1])
-      const m = chain(translate(c[0] - 0.68 * high, fallIn - gone * 2.6 - 0.6 * high, c[2] + 2.1 * high), rotY(-0.53 * (1 - high)), rotX(-0.62 * high), rotZ(wob), scale(1 + 0.3 * high))
-      const k = 1 - 0.62 * high
-      out.push({ mesh: 'flagPole', model: chain(m, translate(0, 2.75 * (1 - k), 0), scale(1, k, 1)) }, { mesh: 'flagCloth', model: m, phase: i * 1.7 })
+      const m = lean < 0.01 && k === 1 ? translate(0, 0, 0) : chain(
+        translate(lerp(body.foot[0], c[0] - 0.68, lean), lerp(body.foot[1], -0.6, lean), lerp(body.foot[2], c[2] + 2.1, lean)),
+        rotX(-0.62 * lean), rotY(-FLAG_YAW * lean), scale((1 + 0.3 * lean) * k), translate(-body.foot[0], -body.foot[1], -body.foot[2]),
+      )
+      const long = 1 - 0.62 * lean
+      const hand = this.reach?.flag === f && body.state === 'held' && (!this.reach.pull || t - this.reach.start >= REACH_TIME - RELEASE) ? 'real' : undefined
+      out.push({ mesh: 'flagPole', hand, model: chain(m, body.poleMatrix(), translate(0, POLE * (1 - long), 0), scale(1, long, 1)) })
+      out.push({ mesh: 'flagCloth', hand, model: m, cloth: body.cloth })
     }
-    if (this.mode === 'ground') out.push({ mesh: 'scythe', hand: true, model: this.scythePose() })
+    if (this.mode === 'ground') this.hands(out)
     return out
   }
 
-  private scythePose(): M4 {
+  /** Where the sign on an open plot stands right now, if it has one. */
+  private signPose(i: number) {
+    if (this.board.cells[i] !== 'open' || !this.board.count(i)) return
+    const cam = this.camera
+    const c = cellCenter(i), p = this.plots[i]
+    const age = this.time - p.cutT - Math.hypot(c[0] - p.origin[0], c[2] - p.origin[1]) * 0.062 - 0.28
+    if (age < 0) return
+    const high = smooth(6, 20, cam.pos[1])
+    const pop = 1 - Math.exp(-age * 7) * Math.cos(age * 13)
+    const dx = cam.pos[0] - c[0], dy = cam.pos[1] - signHeight, dz = cam.pos[2] - c[2]
+    const flatD = Math.hypot(dx, dz)
+    // Signs turn to face the reader, and lie back for a reader in the sky.
+    const yaw = lerp(Math.atan2(dx, dz), cam.yaw, smooth(6, 16, cam.pos[1]))
+    const tilt = Math.atan2(dy, flatD) * smooth(-0.2, 1.1, Math.atan2(dy, flatD))
+    const close = this.mode === 'ground' ? smooth(0.45, 0.95, flatD) : 1
+    const size = pop * lerp(0.7, 2.05, high) * (0.35 + 0.65 * close)
+    const [lx, lz] = this.signs.get(i)?.lean ?? [0, 0]
+    const base = chain(translate(c[0], 0, c[2]), rotZ(-lx), rotX(lz))
+    return {
+      size,
+      model: chain(base, translate(0, (signHeight - 0.12 * (1 - high)) * Math.min(1.05, pop) * close, 0), rotY(yaw), rotX(-tilt), scale(size)),
+      stake: chain(base, translate(-Math.sin(yaw) * 0.03, 0, -Math.cos(yaw) * 0.03), scale(1, clamp(pop, 0, 1.1) * close, 1)),
+    }
+  }
+
+  private hands(out: Instance[]) {
+    const r = this.reach
+    const age = r ? this.time - r.start : 0
+    // The front hand leaves the shaft for the length of the gesture.
+    const away = r ? smooth(0, 0.12, age) * (1 - smooth(REACH_TIME - 0.12, REACH_TIME, age)) : 0
+    const scythe = this.scythePose(away)
+    out.push({ mesh: 'scythe', hand: 'tool', model: scythe })
+    if (away < 1) out.push({ mesh: 'grip', hand: 'tool', model: chain(scythe, translate(-0.3 * away, -0.55 * away, 0.25 * away)) })
+    if (!r) return
+    const m = this.handMatrix(r.pull, age)
+    // Stands the fist up: thumb on top, fingers around the far side of the pole.
+    const upright = new Float32Array([-1, 0, 0, 0, 0, 0, -1, 0, 0, -1, 0, 0, 0, 0, 0, 1])
+    out.push({ mesh: 'fist', hand: 'real', model: chain(m, upright) })
+  }
+
+  private scythePose(away: number): M4 {
     // sweep, drop, roll, push over the course of one swing
     const keys: [number, number, number, number, number][] = [
       [0, 0, 0, 0, 0], [0.11, -0.82, 0.05, 0.22, 0.05], [0.2, 0.05, -0.05, -0.12, -0.12],
@@ -467,8 +695,8 @@ export class Game {
     return chain(
       cameraMatrix(this.shaken()),
       rotY(p[0] - this.lookLag[0]), rotX(-this.lookLag[1]),
-      translate(0.27 + Math.sin(w) * 0.012 * walk, -0.34 + p[1] + breathe - Math.abs(Math.cos(w)) * 0.016 * walk - this.dip * 0.4, -0.5 + p[3]),
-      rotY(0.24), rotX(0.1), rotZ(-0.16 + p[2]),
+      translate(0.27 + 0.1 * away + Math.sin(w) * 0.012 * walk, -0.34 - 0.13 * away + p[1] + breathe - Math.abs(Math.cos(w)) * 0.016 * walk - this.dip * 0.4, -0.5 + p[3]),
+      rotY(0.24 - 0.3 * away), rotX(0.1), rotZ(-0.16 + p[2] - 0.2 * away),
     )
   }
 

@@ -24,30 +24,10 @@ function fbm(x: number, y: number, oct: number) {
   }
   return s
 }
-function ridged(x: number, y: number, oct: number) {
-  let s = 0, a = 0.55, w = 1
-  for (let i = 0; i < oct; i++) {
-    const n = (1 - Math.abs(vnoise(x, y))) ** 2 * w
-    s += a * n
-    w = clamp(n * 1.6)
-    const nx = 1.6 * x + 1.2 * y
-    y = -1.2 * x + 1.6 * y + 31.7
-    x = nx
-    a *= 0.48
-  }
-  return s
-}
-
-const ISLANDS = [
-  [520, -2300, 330, 150],
-  [1050, -2050, 210, 85],
-  [-260, -2900, 420, 190],
-  [1900, -1500, 380, 160],
-]
-
 /**
  * A clifftop plateau at height 0 around the origin. The sea lies north (-Z) and
- * east, green ridges rise in the west, and low hills roll off to the south.
+ * east, and low hills roll off to the south. land.wgsl repeats this and adds the
+ * mountains in the west and the islands.
  */
 export function terrainHeight(x: number, z: number): number {
   const r = Math.hypot(x, z)
@@ -58,84 +38,47 @@ export function terrainHeight(x: number, z: number): number {
 
   let land = 1.6 * fbm(x * 0.03, z * 0.03, 3) * smooth(13, 38, r)
   land += smooth(35, 420, z) * (40 + 60 * fbm(x * 0.004, z * 0.004, 4))
-  const mask = smooth(90, 620, -x - z * 0.12) * smooth(-20, 260, coast)
-  if (mask > 0) {
-    const wx = x + 60 * vnoise(x * 0.004, z * 0.004)
-    const wz = z + 60 * vnoise(x * 0.004 + 9, z * 0.004)
-    land += mask * (40 + 470 * ridged(wx * 0.0021 + 4.2, wz * 0.0021 + 1.7, 7) ** 1.35)
-  }
-
   const cliff = smooth(-11, 1.5, coast + 3.5 * fbm(x * 0.16, z * 0.16, 3))
-  let h = lerp(SEA - 16 - 10 * smooth(0, 200, -coast), land, cliff)
-
-  for (const [ix, iz, size, top] of ISLANDS) {
-    const d = Math.hypot(x - ix, (z - iz) * 1.3) / size
-    if (d < 1.2) {
-      const isle = SEA - 14 + (top + 14) * smooth(1.05, 0.15, d) * (0.55 + 0.75 * ridged(x * 0.004, z * 0.004, 5))
-      h = Math.max(h, isle)
-    }
-  }
-  return h
+  return lerp(SEA - 16 - 10 * smooth(0, 200, -coast), land, cliff)
 }
 
-/** A polar grid, so triangle size grows with distance from the field. */
+/** A polar grid, dense where the mountains stand. The shader supplies the heights. */
 export function buildTerrain() {
-  const ANG = 1024, RAD = 330, R0 = 0.6, R1 = 4200
-  const heights = new Float32Array((ANG + 1) * RAD)
-  const pos = new Float32Array((ANG + 1) * RAD * 3)
-  for (let j = 0; j < RAD; j++) {
-    const r = j === 0 ? 0 : R0 * (R1 / R0) ** ((j - 1) / (RAD - 2))
-    for (let i = 0; i <= ANG; i++) {
-      const a = ((i % ANG) / ANG) * Math.PI * 2
-      const x = Math.sin(a) * r, z = -Math.cos(a) * r
-      const k = j * (ANG + 1) + i
-      heights[k] = terrainHeight(x, z)
-      pos.set([x, heights[k], z], k * 3)
-    }
+  const ANG = 1536
+  const rings = [0]
+  const spread = (to: number, n: number) => {
+    const from = rings[rings.length - 1] || 0.6, start = rings.length === 1 ? 0 : 1
+    for (let i = start; i < n + start; i++) rings.push(from * (to / from) ** (i / (n + start - 1)))
   }
-  const data = new Float32Array((ANG + 1) * RAD * 6)
-  for (let j = 0; j < RAD; j++)
+  spread(13, 90)
+  spread(110, 50)
+  spread(2300, 230)
+  spread(4300, 25)
+  const W = ANG + 1
+  const data = new Float32Array(W * rings.length * 2)
+  const dry = new Uint8Array(W * rings.length)
+  rings.forEach((r, j) => {
     for (let i = 0; i <= ANG; i++) {
-      const k = j * (ANG + 1) + i
-      const l = j * (ANG + 1) + ((i + ANG - 1) % ANG)
-      const rr = j * (ANG + 1) + ((i + 1) % ANG)
-      const d = Math.max(0, j - 1) * (ANG + 1) + i
-      const u = Math.min(RAD - 1, j + 1) * (ANG + 1) + i
-      let nx = 0, ny = 1, nz = 0
-      if (j > 0) {
-        const ax = pos[rr * 3] - pos[l * 3], ay = pos[rr * 3 + 1] - pos[l * 3 + 1], az = pos[rr * 3 + 2] - pos[l * 3 + 2]
-        const bx = pos[u * 3] - pos[d * 3], by = pos[u * 3 + 1] - pos[d * 3 + 1], bz = pos[u * 3 + 2] - pos[d * 3 + 2]
-        nx = by * az - bz * ay
-        ny = bz * ax - bx * az
-        nz = bx * ay - by * ax
-        const s = (ny < 0 ? -1 : 1) / Math.hypot(nx, ny, nz)
-        nx *= s; ny *= s; nz *= s
-      }
-      data.set([pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2], nx, ny, nz], k * 6)
+      // West gets twice the share of the angles that the open sea in the east gets.
+      const u = (i % ANG) / ANG
+      const a = u * Math.PI * 2 + Math.sin(u * Math.PI * 2) * 0.33
+      const x = Math.sin(a) * r, z = -Math.cos(a) * r, k = j * W + i
+      data.set([x, z], k * 2)
+      const isle = r > 1500 && z < -900 && x > -900
+      dry[k] = +(isle || r < 60 || terrainHeight(x, z) > SEA - 15.5)
     }
-  const index = new Uint32Array(ANG * (RAD - 1) * 6)
+  })
+  // Leave out the sea floor.
+  const index = new Uint32Array(ANG * (rings.length - 1) * 6)
   let o = 0
-  for (let j = 0; j < RAD - 1; j++)
+  for (let j = 0; j < rings.length - 1; j++)
     for (let i = 0; i < ANG; i++) {
-      const a = j * (ANG + 1) + i, b = a + 1, c = a + ANG + 1, d = c + 1
+      const a = j * W + i, b = a + 1, c = a + W, d = c + 1
+      if (!(dry[a] || dry[b] || dry[c] || dry[d])) continue
       index.set([a, b, c, b, d, c], o)
       o += 6
     }
-  return { data, index }
-}
-
-/** Height lookup used to draw foam where the sea meets land and to seat grass. */
-export const HEIGHT_SIZE = 640
-export const HEIGHT_SPAN = 900
-export function buildHeightMap() {
-  const out = new Float32Array(HEIGHT_SIZE * HEIGHT_SIZE)
-  for (let j = 0; j < HEIGHT_SIZE; j++)
-    for (let i = 0; i < HEIGHT_SIZE; i++) {
-      // Squared spacing puts most of the texels near the field.
-      const u = ((i + 0.5) / HEIGHT_SIZE) * 2 - 1, v = ((j + 0.5) / HEIGHT_SIZE) * 2 - 1
-      out[j * HEIGHT_SIZE + i] = terrainHeight(u * Math.abs(u) * HEIGHT_SPAN, v * Math.abs(v) * HEIGHT_SPAN)
-    }
-  return out
+  return { data, index: index.slice(0, o) }
 }
 
 /** Tileable noise. R: soft fbm, G: another fbm, B: fine grain, A: billows. */

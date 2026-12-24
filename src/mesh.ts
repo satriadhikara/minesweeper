@@ -1,4 +1,5 @@
 import { add, clamp, cross, dot, len, lerp, mix3, mul, norm, sub, type V3 } from './math'
+import { CLOTH_H, CLOTH_W, POLE } from './physics'
 
 /** Material ids, matched by the switch in mesh.wgsl. */
 export const MAT = { paint: 0, wood: 1, steel: 2, cloth: 3, sign: 4, leather: 5, fabric: 6, leaf: 7 } as const
@@ -265,21 +266,25 @@ export function buildMeshes() {
       }
     }
     glove(m, [0, 0.004, 0.2], 1, [0.2, -0.3, 0.62])
-    glove(m, [0, -0.004, -0.27], -1, [-0.3, -0.36, 0.2])
   })
+  // The front hand is its own mesh, so it can let go of the scythe.
+  part('grip', () => glove(m, [0, -0.004, -0.27], -1, [-0.3, -0.36, 0.2]))
+  // A left fist around an upright pole. Modeled along Z, then stood up in game.ts.
+  part('fist', () => glove(m, [0, 0, 0], 1, [0.16, -0.3, 0.34]))
 
   // Flag: pole up +Y from the ground, cloth streaming to +X from the top.
   part('flagPole', () => {
-    m.tube([[0, -0.3, 0], [0, 1.4, 0], [0, 2.75, 0]], () => 0.017, [0.8, 0.78, 0.72], MAT.paint, 8)
-    m.tube([[0, 2.73, 0], [0, 2.76, 0], [0, 2.8, 0]], (t) => 0.034 * (1 - Math.abs(t - 0.5)), [0.8, 0.62, 0.25], MAT.steel, 8)
+    m.tube([[0, 0, 0], [0, POLE / 2, 0], [0, POLE, 0]], () => 0.017, [0.8, 0.78, 0.72], MAT.paint, 8)
+    m.tube([[0, POLE - 0.02, 0], [0, POLE + 0.01, 0], [0, POLE + 0.05, 0]], (t) => 0.034 * (1 - Math.abs(t - 0.5)), [0.8, 0.62, 0.25], MAT.steel, 8)
   })
   part('flagCloth', () => {
-    const W = 22, H = 10, w = 1.05, h = 0.68
+    // Only the grid matters here: the simulation supplies the positions.
+    const W = CLOTH_W, H = CLOTH_H
     const start = m.count
     for (let j = 0; j <= H; j++)
       for (let i = 0; i <= W; i++) {
         const u = i / W, v = j / H
-        m.v([0.015 + u * w, 2.7 - v * h, 0], [0, 0, 1], [0.4, 0.004, 0.008], MAT.cloth, u, v)
+        m.v([u, -v, 0], [0, 0, 1], [0.4, 0.004, 0.008], MAT.cloth, u, v)
       }
     for (let j = 0; j < H; j++)
       for (let i = 0; i < W; i++) {
@@ -349,7 +354,7 @@ export function buildMeshes() {
     verts: new Float32Array(m.verts),
     index: new Uint32Array(m.index),
     ranges: ranges as Record<
-      'scythe' | 'flagPole' | 'flagCloth' | 'sign' | 'stake' | 'post' | 'wire' | 'palm',
+      'scythe' | 'grip' | 'fist' | 'flagPole' | 'flagCloth' | 'sign' | 'stake' | 'post' | 'wire' | 'palm',
       { first: number; count: number }
     >,
   }

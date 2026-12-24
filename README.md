@@ -37,8 +37,12 @@ Uncut grass blocks your way. Flagged plots can be walked through.
 | `src/board.ts` | Minesweeper rules, independent of everything else |
 | `src/game.ts` | Game flow, camera moves, scythe and prop animation |
 | `src/player.ts` | Walking, collision and aiming |
+| `src/physics.ts` | Flags and signs as simulated bodies: throws, springy poles, cloth, blasts |
 | `src/renderer.ts` | WebGPU setup and the render passes |
-| `src/shaders/` | WGSL for grass, world, clouds, props, particles and post-processing |
+| `src/shaders/` | WGSL for grass, props, particles and post-processing |
+| `src/shaders/land.wgsl` | Mountains and islands: heights, erosion, sun shadows and tree placement, baked at load |
+| `src/shaders/skybake.wgsl` | Atmosphere and volumetric clouds, baked at load |
+| `src/shaders/trees.wgsl` | Tree portraits grown at load, and the forest drawn with them |
 | `src/mesh.ts`, `src/terrain.ts` | Generated geometry and noise |
 | `src/effects.ts`, `src/audio.ts` | Explosions, dust and synthesized sound |
 

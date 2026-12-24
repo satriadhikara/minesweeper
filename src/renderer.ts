@@ -1,14 +1,17 @@
 import bakeSrc from './shaders/skybake.wgsl?raw'
 import commonSrc from './shaders/common.wgsl?raw'
+import landSrc from './shaders/land.wgsl?raw'
 import grassSrc from './shaders/grass.wgsl?raw'
 import meshSrc from './shaders/mesh.wgsl?raw'
 import particleSrc from './shaders/particles.wgsl?raw'
 import postSrc from './shaders/post.wgsl?raw'
+import treesSrc from './shaders/trees.wgsl?raw'
 import worldSrc from './shaders/world.wgsl?raw'
 import { CELLS, COLS } from './board'
 import { cameraWorld, clamp, lightMatrix, mmul, norm, perspective, rigidInverse, type M4, type V3 } from './math'
 import { buildMeshes, MESH_STRIDE } from './mesh'
-import { buildHeightMap, buildNoise, buildTerrain, HEIGHT_SIZE, NOISE_SIZE, terrainHeight } from './terrain'
+import { CLOTH_POINTS } from './physics'
+import { buildNoise, buildTerrain, NOISE_SIZE, terrainHeight } from './terrain'
 
 export const PLOT = 2.2
 export const HALF = (COLS * PLOT) / 2
@@ -16,6 +19,7 @@ export const SUN_DIR = norm([0.34, 0.31, -0.89])
 
 const MAX_BLADES = 4096
 const MAX_INST = 512
+const MAX_CLOTHS = 128
 export const MAX_EVENTS = 128
 export const MAX_PUFFS = 900
 const HDR: GPUTextureFormat = 'rgba16float'
@@ -23,9 +27,21 @@ const SAMPLES = 4
 const SHADOW = 2048
 const SHADOW_RADIUS = 27
 const BLOOM_LEVELS = 6
+/** These match common.wgsl and trees.wgsl. */
+const LAND_SIZE = 2048
+const TREE_GRID = 480
+const TREE_KINDS = 16
+const TREE_LEAVES = 9000
+const MAX_TREES = 200000
 
 export interface Camera { pos: V3; yaw: number; pitch: number; roll: number; fov: number }
-export interface Instance { mesh: MeshName; model: M4; tint?: V3; digit?: number; hand?: boolean; phase?: number; glow?: number }
+export interface Instance {
+  mesh: MeshName; model: M4; tint?: V3; digit?: number; phase?: number; glow?: number
+  /** Drawn in front of the world. 'tool' uses a narrower lens, 'real' the one the world has. */
+  hand?: 'tool' | 'real'
+  /** Simulated cloth positions, which `model` then moves. */
+  cloth?: Float32Array
+}
 /** Camera to world. */
 export const cameraMatrix = (c: Camera) => cameraWorld(c.pos, c.yaw, c.pitch, c.roll)
 type MeshName = keyof ReturnType<typeof buildMeshes>['ranges']
@@ -221,19 +237,26 @@ export class Renderer {
       groups.get(key)!.push(inst)
     }
     const instData = new Float32Array(MAX_INST * 24)
+    const cloths = new Float32Array(view.instances.filter((i) => i.cloth).length * CLOTH_POINTS * 4)
+    let sheets = 0
     const propDraws: { mesh: MeshName; first: number; count: number; hand: boolean }[] = []
     let n = 0
     for (const list of groups.values()) {
       const first = n
       for (const it of list) {
-        if (n >= MAX_INST) break
+        if (n >= MAX_INST || (it.cloth && sheets >= MAX_CLOTHS)) break
+        if (it.cloth) {
+          const at = sheets * CLOTH_POINTS
+          for (let i = 0; i < CLOTH_POINTS; i++) for (let k = 0; k < 3; k++) cloths[(at + i) * 4 + k] = it.cloth[i * 3 + k]
+        }
         instData.set(it.model, n * 24)
-        instData.set([...(it.tint ?? [1, 1, 1]), 1, it.digit ?? 0, it.hand ? 1 : 0, it.phase ?? 0, it.glow ?? 0], n * 24 + 16)
+        instData.set([...(it.tint ?? [1, 1, 1]), 1, it.cloth ? sheets++ : it.digit ?? 0, it.hand === 'tool' ? 1 : it.hand ? 2 : 0, it.phase ?? 0, it.glow ?? 0], n * 24 + 16)
         n++
       }
       propDraws.push({ mesh: list[0].mesh, first, count: n - first, hand: !!list[0].hand })
     }
     d.queue.writeBuffer(g.instBuf, 0, instData, 0, n * 24)
+    d.queue.writeBuffer(g.clothBuf, 0, cloths, 0, sheets * CLOTH_POINTS * 4)
 
     const bursts = view.bursts.slice(-MAX_EVENTS)
     const ev = new Float32Array(MAX_EVENTS * 12)
@@ -292,6 +315,9 @@ export class Renderer {
     mp.setVertexBuffer(0, g.terrainVB)
     mp.setIndexBuffer(g.terrainIB, 'uint32')
     mp.drawIndexed(g.terrainCount)
+    mp.setPipeline(g.pipes.trees)
+    mp.setBindGroup(1, g.treeGroup)
+    mp.drawIndirect(g.treeCount, 0)
     mp.setPipeline(g.pipes.sea)
     mp.draw(64 * 3 * 6)
     mp.setPipeline(g.pipes.sky)
@@ -342,7 +368,6 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
   progress(0.25)
   await breathe()
   const terrain = buildTerrain()
-  const heights = buildHeightMap()
   progress(0.4)
   await breathe()
 
@@ -352,11 +377,9 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
   const plotBuf = storage(CELLS * 32)
   const chunkBuf = storage(1100 * 32)
   const instBuf = storage(MAX_INST * 96)
+  const clothBuf = storage(MAX_CLOTHS * CLOTH_POINTS * 16)
   const eventBuf = storage(MAX_EVENTS * 48)
   const puffBuf = storage(MAX_PUFFS * 48)
-
-  const heightTex = device.createTexture({ size: [HEIGHT_SIZE, HEIGHT_SIZE], format: 'r32float', usage: T.TEXTURE_BINDING | T.COPY_DST })
-  device.queue.writeTexture({ texture: heightTex }, heights, { bytesPerRow: HEIGHT_SIZE * 4 }, [HEIGHT_SIZE, HEIGHT_SIZE])
 
   // Noise, with box-filtered mips.
   const noiseMips = Math.log2(NOISE_SIZE) + 1
@@ -379,28 +402,42 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
   const shadowTex = device.createTexture({ size: [SHADOW, SHADOW], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const noShadow = device.createTexture({ size: [1, 1], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const black = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING })
-  const SKY_W = 4096, SKY_H = 1024, SKY_MIPS = 8
-  const skyTex = device.createTexture({ size: [SKY_W, SKY_H], mipLevelCount: SKY_MIPS, format: HDR, usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT })
+  const SKY_W = 6144, SKY_H = 1536, SKY_MIPS = 9
+  const RT = T.TEXTURE_BINDING | T.RENDER_ATTACHMENT
+  const skyTex = device.createTexture({ size: [SKY_W, SKY_H], mipLevelCount: SKY_MIPS, format: HDR, usage: RT })
+  const airTex = device.createTexture({ size: [512, 128], format: HDR, usage: RT })
+  const heightTex = device.createTexture({ size: [LAND_SIZE, LAND_SIZE], format: 'r32float', usage: RT })
+  const reliefTex = device.createTexture({ size: [LAND_SIZE, LAND_SIZE], format: HDR, usage: RT })
+  const cloudTex = device.createTexture({ size: [128, 128, 128], dimension: '3d', format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.STORAGE_BINDING })
+  const TREE_PX = 256, TREE_MIPS = 6
+  const treeTex = [0, 1].map(() => device.createTexture({ size: [TREE_PX * TREE_KINDS, TREE_PX], mipLevelCount: TREE_MIPS, format: 'rgba8unorm', usage: RT }))
+  const treeBuf = device.createBuffer({ size: MAX_TREES * 32, usage: U.STORAGE })
+  const treeCount = device.createBuffer({ size: 16, usage: U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC })
+  device.queue.writeBuffer(treeCount, 0, new Uint32Array([4, 0, 0, 0]))
 
   const linear = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 })
   const clampS = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
+  const wrap = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' })
   const compare = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' })
 
-  const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+  const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, CS = GPUShaderStage.COMPUTE
   const layout0 = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: VF, buffer: {} },
-      { binding: 1, visibility: VF, sampler: {} },
-      { binding: 2, visibility: VF, sampler: {} },
-      { binding: 3, visibility: VF, sampler: { type: 'comparison' } },
-      { binding: 4, visibility: VF, texture: { sampleType: 'depth' } },
-      { binding: 5, visibility: VF, texture: {} },
-      { binding: 6, visibility: VF, texture: {} },
-      { binding: 7, visibility: VF, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 8, visibility: VF, buffer: { type: 'read-only-storage' } },
+      { binding: 0, visibility: VF | CS, buffer: {} },
+      { binding: 1, visibility: VF | CS, sampler: {} },
+      { binding: 2, visibility: VF | CS, sampler: {} },
+      { binding: 3, visibility: VF | CS, sampler: { type: 'comparison' } },
+      { binding: 4, visibility: VF | CS, texture: { sampleType: 'depth' } },
+      { binding: 5, visibility: VF | CS, texture: {} },
+      { binding: 6, visibility: VF | CS, texture: {} },
+      { binding: 7, visibility: VF | CS, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 8, visibility: VF | CS, buffer: { type: 'read-only-storage' } },
+      { binding: 9, visibility: VF | CS, texture: {} },
+      { binding: 10, visibility: VF | CS, texture: {} },
     ],
   })
-  const makeGroup0 = (shadow: GPUTexture, sky: GPUTexture) =>
+  /** Textures that a pass is about to draw must be left out of its group. */
+  const makeGroup0 = (t: { shadow?: GPUTexture; sky?: GPUTexture; height?: GPUTexture; relief?: GPUTexture; air?: GPUTexture }) =>
     device.createBindGroup({
       layout: layout0,
       entries: [
@@ -408,24 +445,32 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
         { binding: 1, resource: linear },
         { binding: 2, resource: clampS },
         { binding: 3, resource: compare },
-        { binding: 4, resource: shadow.createView() },
+        { binding: 4, resource: (t.shadow ?? noShadow).createView() },
         { binding: 5, resource: noiseTex.createView() },
-        { binding: 6, resource: sky.createView() },
-        { binding: 7, resource: heightTex.createView() },
+        { binding: 6, resource: (t.sky ?? black).createView() },
+        { binding: 7, resource: (t.height ?? black).createView() },
         { binding: 8, resource: { buffer: plotBuf } },
+        { binding: 9, resource: (t.relief ?? black).createView() },
+        { binding: 10, resource: (t.air ?? black).createView() },
       ],
     })
   const ro = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: VF, buffer: { type: 'read-only-storage' } })
   const tx = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: VF, texture: {} })
   const chunkLayout = device.createBindGroupLayout({ entries: [ro(0)] })
-  const meshLayout = device.createBindGroupLayout({ entries: [ro(0), tx(1)] })
+  const meshLayout = device.createBindGroupLayout({ entries: [ro(0), tx(1), ro(2)] })
   const particleLayout = device.createBindGroupLayout({ entries: [ro(0), ro(1)] })
-  const bakeLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }] })
+  const tileLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }] })
+  const cloudLayout = device.createBindGroupLayout({
+    entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, texture: { viewDimension: '3d' } }, { binding: 2, visibility: VF, sampler: {} }],
+  })
+  const volumeLayout = device.createBindGroupLayout({ entries: [{ binding: 3, visibility: CS, storageTexture: { format: 'rgba8unorm', viewDimension: '3d' } }] })
+  const plantLayout = device.createBindGroupLayout({ entries: [1, 2].map((binding) => ({ binding, visibility: CS, buffer: { type: 'storage' } })) })
+  const treeLayout = device.createBindGroupLayout({ entries: [ro(0), tx(1), tx(2)] })
   const postLayout = device.createBindGroupLayout({ entries: [tx(0), tx(1), tx(2), { binding: 3, visibility: VF, buffer: {} }] })
 
   const mod = (label: string, src: string) => device.createShaderModule({ label, code: commonSrc + src })
   const modules = {
-    bake: mod('skybake', bakeSrc), world: mod('world', worldSrc), grass: mod('grass', grassSrc),
+    bake: mod('skybake', bakeSrc), land: mod('land', landSrc), trees: mod('trees', treesSrc), world: mod('world', worldSrc), grass: mod('grass', grassSrc),
     mesh: mod('mesh', meshSrc), particles: mod('particles', particleSrc), post: mod('post', postSrc),
   }
   const lay = (...l: GPUBindGroupLayout[]) => device.createPipelineLayout({ bindGroupLayouts: [layout0, ...l] })
@@ -473,7 +518,8 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
     grassShadow: scene({ module: modules.grass, vs: 'grassShadowVS', layout: lay(chunkLayout), topology: 'triangle-strip' }),
     mesh: scene({ module: modules.mesh, vs: 'meshVS', fs: 'meshFS', layout: lay(meshLayout), buffers: meshAttrs }),
     meshShadow: scene({ module: modules.mesh, vs: 'meshShadowVS', layout: lay(meshLayout), buffers: meshAttrs }),
-    terrain: scene({ module: modules.world, vs: 'terrainVS', fs: 'terrainFS', layout: lay(), buffers: [attrs(24, [3, 3])] }),
+    terrain: scene({ module: modules.world, vs: 'terrainVS', fs: 'terrainFS', layout: lay(), buffers: [attrs(8, [2])] }),
+    trees: scene({ module: modules.trees, vs: 'treeVS', fs: 'treeFS', layout: lay(treeLayout), topology: 'triangle-strip' }),
     sea: scene({ module: modules.world, vs: 'seaVS', fs: 'seaFS', layout: lay() }),
     sky: scene({ module: modules.world, vs: 'fullscreen', fs: 'sky', layout: lay(), write: false, compare: 'greater-equal' }),
     bits: scene({ module: modules.particles, vs: 'bitVS', fs: 'bitFS', layout: lay(particleLayout) }),
@@ -483,71 +529,125 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
     up: screen(modules.post, 'up', post, HDR, addTo),
     rays: screen(modules.post, 'rays', post),
     final: screen(modules.post, 'final_', post, format),
-    bake: screen(modules.bake, 'bake', lay(bakeLayout)),
+    bake: screen(modules.bake, 'bake', lay(cloudLayout)),
+    air: screen(modules.bake, 'air', lay()),
+    heights: screen(modules.land, 'heights', lay(tileLayout), 'r32float'),
+    relief: screen(modules.land, 'relief', lay(tileLayout)),
+    shrink: screen(modules.post, 'shrink', post, 'rgba8unorm'),
+    leaves: device.createRenderPipelineAsync({
+      label: 'leaves', layout: lay(),
+      vertex: { module: modules.trees, entryPoint: 'leafVS' },
+      fragment: { module: modules.trees, entryPoint: 'leafFS', targets: [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }] },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+      multisample: { count: SAMPLES },
+    }),
   }
   const pipes = Object.fromEntries(
     await Promise.all(Object.entries(named).map(async ([k, p]) => [k, await p])),
   ) as { [K in keyof typeof named]: GPURenderPipeline }
   progress(0.6)
 
-  // Bake the clouds in tiles, so no single submit stalls the GPU.
+  const compute = (module: GPUShaderModule, entryPoint: string, layout: GPUBindGroupLayout) =>
+    device.createComputePipelineAsync({ label: entryPoint, layout: lay(layout), compute: { module, entryPoint } })
+  const [volume, plant] = await Promise.all([compute(modules.bake, 'volume', volumeLayout), compute(modules.land, 'plant', plantLayout)])
+
+  const one = (layout: GPUBindGroupLayout, ...r: GPUBindingResource[]) =>
+    device.createBindGroup({ layout, entries: r.map((resource, binding) => ({ binding, resource })) })
   const sunViewProj = lightMatrix(SUN_DIR, SHADOW_RADIUS)
   const boot = new Float32Array(144)
   boot.set([...SUN_DIR, 0], 80)
   device.queue.writeBuffer(frameBuf, 0, boot)
-  const bakeGroup0 = makeGroup0(noShadow, black)
-  const TX = 8, TY = 2
-  for (let j = 0; j < TY; j++)
-    for (let i = 0; i < TX; i++) {
-      const rect = upload(new Float32Array([i / TX, j / TY, 1 / TX, 1 / TY]), U.UNIFORM)
-      const enc = device.createCommandEncoder()
-      const p = enc.beginRenderPass({
-        colorAttachments: [{ view: skyTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: i + j ? 'load' : 'clear', storeOp: 'store' }],
-      })
-      p.setViewport((i * SKY_W) / TX, (j * SKY_H) / TY, SKY_W / TX, SKY_H / TY, 0, 1)
-      p.setScissorRect((i * SKY_W) / TX, (j * SKY_H) / TY, SKY_W / TX, SKY_H / TY)
-      p.setPipeline(pipes.bake)
-      p.setBindGroup(0, bakeGroup0)
-      p.setBindGroup(1, device.createBindGroup({ layout: bakeLayout, entries: [{ binding: 0, resource: { buffer: rect } }] }))
-      p.draw(3)
-      p.end()
-      device.queue.submit([enc.finish()])
-      await device.queue.onSubmittedWorkDone()
-      progress(0.6 + (0.4 * (j * TX + i + 1)) / (TX * TY))
-    }
-  for (let m = 1; m < SKY_MIPS; m++) {
-    const u = upload(new Float32Array([1 / (SKY_W >> (m - 1)), 1 / (SKY_H >> (m - 1)), 0, 0]), U.UNIFORM)
+  const draw = (target: GPUTexture, pipe: GPURenderPipeline, groups: GPUBindGroup[], mip = 0) => {
     const enc = device.createCommandEncoder()
-    const p = enc.beginRenderPass({
-      colorAttachments: [{ view: skyTex.createView({ baseMipLevel: m, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store' }],
-    })
-    p.setPipeline(pipes.down)
-    p.setBindGroup(0, bakeGroup0)
-    p.setBindGroup(1, device.createBindGroup({
-      layout: postLayout,
-      entries: [
-        { binding: 0, resource: skyTex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 }) },
-        { binding: 1, resource: black.createView() },
-        { binding: 2, resource: black.createView() },
-        { binding: 3, resource: { buffer: u } },
-      ],
-    }))
+    const p = enc.beginRenderPass({ colorAttachments: [{ view: target.createView({ baseMipLevel: mip, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store' }] })
+    p.setPipeline(pipe)
+    groups.forEach((b, i) => p.setBindGroup(i, b))
     p.draw(3)
     p.end()
     device.queue.submit([enc.finish()])
   }
+  const run = (pipe: GPUComputePipeline, groups: GPUBindGroup[], ...size: [number, number, number]) => {
+    const enc = device.createCommandEncoder()
+    const p = enc.beginComputePass()
+    p.setPipeline(pipe)
+    groups.forEach((b, i) => p.setBindGroup(i, b))
+    p.dispatchWorkgroups(...size)
+    p.end()
+    device.queue.submit([enc.finish()])
+  }
+  /** Bakes in tiles, so no single submit stalls the GPU. */
+  const tiled = async (target: GPUTexture, pipe: GPURenderPipeline, group0: GPUBindGroup, group1: (rect: GPUBuffer) => GPUBindGroup, TX: number, TY: number, from: number, to: number) => {
+    const w = target.width / TX, h = target.height / TY
+    for (let j = 0; j < TY; j++)
+      for (let i = 0; i < TX; i++) {
+        const rect = upload(new Float32Array([i / TX, j / TY, 1 / TX, 1 / TY]), U.UNIFORM)
+        const enc = device.createCommandEncoder()
+        const p = enc.beginRenderPass({
+          colorAttachments: [{ view: target.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: i + j ? 'load' : 'clear', storeOp: 'store' }],
+        })
+        p.setViewport(i * w, j * h, w, h, 0, 1)
+        p.setScissorRect(i * w, j * h, w, h)
+        p.setPipeline(pipe)
+        p.setBindGroup(0, group0)
+        p.setBindGroup(1, group1(rect))
+        p.draw(3)
+        p.end()
+        device.queue.submit([enc.finish()])
+        await device.queue.onSubmittedWorkDone()
+        progress(from + ((to - from) * (j * TX + i + 1)) / (TX * TY))
+      }
+  }
+  const mips = (tex: GPUTexture, pipe: GPURenderPipeline) => {
+    for (let m = 1; m < tex.mipLevelCount; m++) {
+      const u = upload(new Float32Array([1 / (tex.width >> (m - 1)), 1 / (tex.height >> (m - 1)), 0, 0]), U.UNIFORM)
+      const none = black.createView()
+      draw(tex, pipe, [bare, one(postLayout, tex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 }), none, none, { buffer: u })], m)
+    }
+  }
 
-  const one = (layout: GPUBindGroupLayout, ...r: GPUBindingResource[]) =>
-    device.createBindGroup({ layout, entries: r.map((resource, binding) => ({ binding, resource })) })
+  // The land, then the trees that grow on it.
+  const bare = makeGroup0({})
+  const onTile = (rect: GPUBuffer) => one(tileLayout, { buffer: rect })
+  await tiled(heightTex, pipes.heights, bare, onTile, 2, 2, 0.6, 0.65)
+  await tiled(reliefTex, pipes.relief, makeGroup0({ height: heightTex }), onTile, 4, 4, 0.65, 0.72)
+  run(plant, [makeGroup0({ height: heightTex, relief: reliefTex }), device.createBindGroup({
+    layout: plantLayout, entries: [{ binding: 1, resource: { buffer: treeBuf } }, { binding: 2, resource: { buffer: treeCount } }],
+  })], TREE_GRID / 8, TREE_GRID / 8, 4)
+  {
+    const size = [TREE_PX * TREE_KINDS, TREE_PX]
+    const ms = treeTex.map(() => device.createTexture({ size, sampleCount: SAMPLES, format: 'rgba8unorm', usage: T.RENDER_ATTACHMENT }))
+    const depth = device.createTexture({ size, sampleCount: SAMPLES, format: 'depth32float', usage: T.RENDER_ATTACHMENT })
+    const enc = device.createCommandEncoder()
+    const p = enc.beginRenderPass({
+      colorAttachments: treeTex.map((t, i) => ({ view: ms[i].createView(), resolveTarget: t.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'discard' })),
+      depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+    })
+    p.setPipeline(pipes.leaves)
+    p.setBindGroup(0, bare)
+    p.draw(6, TREE_KINDS * TREE_LEAVES)
+    p.end()
+    device.queue.submit([enc.finish()])
+    treeTex.forEach((t) => mips(t, pipes.shrink))
+  }
+
+  // The sky.
+  run(volume, [bare, device.createBindGroup({ layout: volumeLayout, entries: [{ binding: 3, resource: cloudTex.createView() }] })], 32, 32, 32)
+  draw(airTex, pipes.air, [bare])
+  await tiled(skyTex, pipes.bake, makeGroup0({ air: airTex }), (rect) => one(cloudLayout, { buffer: rect }, cloudTex.createView(), wrap), 8, 4, 0.72, 1)
+  mips(skyTex, pipes.down)
+  cloudTex.destroy()
+
+  const baked = { sky: skyTex, height: heightTex, relief: reliefTex, air: airTex }
   return {
     pipes, ranges: mesh.ranges, sunViewProj, postLayout, black,
-    frameBuf, plotBuf, chunkBuf, instBuf, eventBuf, puffBuf,
+    frameBuf, plotBuf, chunkBuf, instBuf, clothBuf, eventBuf, puffBuf,
     meshVB, meshIB, terrainVB, terrainIB, terrainCount: terrain.index.length,
     shadowView: shadowTex.createView(),
-    group0: makeGroup0(shadowTex, skyTex),
-    shadowGroup0: makeGroup0(noShadow, skyTex),
+    group0: makeGroup0({ ...baked, shadow: shadowTex }),
+    shadowGroup0: makeGroup0(baked),
+    treeGroup: one(treeLayout, { buffer: treeBuf }, ...treeTex.map((t) => t.createView())), treeCount,
     chunkGroup: one(chunkLayout, { buffer: chunkBuf }),
-    meshGroup: one(meshLayout, { buffer: instBuf }, digitTex.createView()),
+    meshGroup: one(meshLayout, { buffer: instBuf }, digitTex.createView(), { buffer: clothBuf }),
     particleGroup: one(particleLayout, { buffer: eventBuf }, { buffer: puffBuf }),
   }
 }
