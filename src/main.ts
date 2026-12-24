@@ -37,6 +37,8 @@ function say(title: string, message: string, score: [string, string][] = []) {
   }))
   $('score').hidden = !score.length
   again.hidden = !score.length
+  // The title is a result now, and nobody signs those.
+  $('by').hidden = !!score.length
   panel.classList.remove('away')
 }
 const welcome = () =>
