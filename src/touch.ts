@@ -7,6 +7,10 @@ const RUN = 1.7
 /** A finger covers less distance than a mouse, so it turns the view further. */
 const TURN = 2.5
 
+/** Where a finger is on the page, which lies on its side while a phone is held upright. */
+const spot = (e: PointerEvent): [number, number] =>
+  document.body.classList.contains('turned') ? [e.clientY, innerWidth - e.clientX] : [e.clientX, e.clientY]
+
 type Finger = { role: 'walk' | 'look' | 'pick'; x: number; y: number }
 
 /**
@@ -22,27 +26,29 @@ export class Touch {
   ) {
     canvas.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse') return
+      const [x, y] = spot(e)
       if (game.mode !== 'ground') {
         if (this.has('pick')) return
         this.fingers.set(e.pointerId, { role: 'pick', x: 0, y: 0 })
         this.point(e)
-      } else if (e.clientX < innerWidth * 0.42 && !this.has('walk')) {
-        this.fingers.set(e.pointerId, { role: 'walk', x: e.clientX, y: e.clientY })
+      } else if (x < canvas.clientWidth * 0.42 && !this.has('walk')) {
+        this.fingers.set(e.pointerId, { role: 'walk', x, y })
         this.push(0, 0)
-        stick.style.left = e.clientX + 'px'
-        stick.style.top = e.clientY + 'px'
+        stick.style.left = x + 'px'
+        stick.style.top = y + 'px'
         stick.classList.add('held')
       } else this.look(e)
     })
     addEventListener('pointermove', (e) => {
       const f = this.fingers.get(e.pointerId)
       if (!f) return
+      const [x, y] = spot(e)
       if (f.role === 'pick') this.point(e)
-      else if (f.role === 'walk') this.push(e.clientX - f.x, e.clientY - f.y)
+      else if (f.role === 'walk') this.push(x - f.x, y - f.y)
       else {
-        game.look((e.clientX - f.x) * TURN, (e.clientY - f.y) * TURN, this.speed())
-        f.x = e.clientX
-        f.y = e.clientY
+        game.look((x - f.x) * TURN, (y - f.y) * TURN, this.speed())
+        f.x = x
+        f.y = y
       }
     })
     const lift = (e: PointerEvent) => {
@@ -63,7 +69,8 @@ export class Touch {
 
   /** Lets a finger look around. Buttons use this too, so a thumb can act and keep aiming. */
   look(e: PointerEvent) {
-    this.fingers.set(e.pointerId, { role: 'look', x: e.clientX, y: e.clientY })
+    const [x, y] = spot(e)
+    this.fingers.set(e.pointerId, { role: 'look', x, y })
   }
 
   /** Forgets every finger, for when the view changes under them. */
@@ -78,8 +85,8 @@ export class Touch {
   }
 
   private point(e: PointerEvent) {
-    const r = this.canvas.getBoundingClientRect()
-    this.game.point([((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2])
+    const [x, y] = spot(e)
+    this.game.point([(x / this.canvas.clientWidth) * 2 - 1, 1 - (y / this.canvas.clientHeight) * 2])
   }
 
   private push(dx: number, dy: number) {

@@ -109,7 +109,7 @@ export class Game {
   private skyShot = (): Camera => {
     // Pull back on narrow screens so the whole field always fits.
     const aspect = this.renderer.aspect()
-    // Upright phones get a tighter fit, so a plot is still big enough to tap.
+    // Upright screens get a tighter fit, so a plot is still big enough to tap.
     const k = Math.max(1, (aspect < 1 ? 1 : 1.32) / aspect)
     const m = this.mouse && !this.calm && !this.touch ? this.mouse : [0, 0]
     // Slide the field out from under the title, sideways if there is room.

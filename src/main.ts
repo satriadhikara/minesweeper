@@ -54,6 +54,14 @@ function hints(list: [string, string][]) {
 async function boot() {
   // Follows the last thing used, so a tablet with a mouse can switch at any time.
   let touch = matchMedia('(pointer: coarse)').matches
+  // The game is always wide on a phone. Browsers cannot be relied on to lock the
+  // rotation, so the page lies on its side until the phone is turned.
+  const upright = matchMedia('(orientation: portrait) and (max-width: 600px)')
+  const arrange = () => {
+    document.body.classList.toggle('touch', touch)
+    document.body.classList.toggle('turned', touch && upright.matches)
+  }
+  arrange()
   const load = $<HTMLProgressElement>('load')
   let renderer: Renderer
   try {
@@ -160,10 +168,14 @@ async function boot() {
   }
   const setTouch = (on: boolean) => {
     touch = game.touch = on
-    document.body.classList.toggle('touch', on)
+    arrange()
     onMode(game.mode)
   }
   setTouch(touch)
+  upright.addEventListener('change', () => {
+    arrange()
+    fingers.reset()
+  })
   addEventListener('pointerdown', follow, true)
   addEventListener('pointermove', follow, true)
   // Phones allow sound only once a finger lifts.

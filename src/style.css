@@ -22,7 +22,7 @@ body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none
 
 #panel, #hud p { text-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 0 22px rgb(0 0 0 / 0.4); }
 #panel {
-  position: fixed; left: var(--left); bottom: var(--bottom); max-width: min(30rem, calc(100vw - 2 * var(--edge)));
+  position: fixed; left: var(--left); bottom: var(--bottom); max-width: min(30rem, calc(100% - 2 * var(--edge)));
   display: grid; gap: 0.7rem; justify-items: start; transition: opacity 0.35s, visibility 0.35s;
 }
 #panel.away { opacity: 0; visibility: hidden; }
@@ -88,7 +88,7 @@ button.quiet:hover { background: rgb(255 255 255 / 0.22); }
   transform: translate(var(--x, 0), var(--y, 0));
 }
 #stick.held { opacity: 0.85; }
-.touch #keys { top: calc(var(--top) + 3.1rem); bottom: auto; max-width: calc(100vw - var(--left) - var(--right) - 11.5rem); }
+.touch #keys { top: calc(var(--top) + 3.1rem); bottom: auto; max-width: calc(100% - var(--left) - var(--right) - 11.5rem); }
 
 dialog {
   margin: auto; width: min(23rem, calc(100vw - 2rem)); padding: 1.6rem; border: 0; border-radius: 6px;
@@ -102,6 +102,19 @@ dialog input[type='range'] { width: 10.5rem; accent-color: var(--bone); }
 dialog input[type='checkbox'] { width: 1.2rem; height: 1.2rem; accent-color: var(--bone); }
 dialog select { font: inherit; color: var(--bone); background: rgb(255 255 255 / 0.13); border: 0; border-radius: 3px; padding: 0.35rem 0.6rem; }
 dialog option { color: #1b150c; }
+
+/* A phone held upright shows the page on its side, with its top at the right edge. */
+.turned {
+  --top: max(var(--edge), env(safe-area-inset-right));
+  --right: max(var(--edge), env(safe-area-inset-bottom));
+  --bottom: max(var(--edge), env(safe-area-inset-left));
+  --left: max(var(--edge), env(safe-area-inset-top));
+  position: fixed; top: 0; left: 0; width: 100vh; width: 100dvh; height: 100vw;
+  transform-origin: 0 0; transform: translateX(100vw) rotate(90deg);
+}
+.turned #panel { max-width: 19.5rem; }
+/* An open dialog sits outside the page, so it has to turn by itself. */
+.turned dialog { width: 23rem; max-width: calc(100dvh - 2rem); max-height: calc(100vw - 1rem); transform: rotate(90deg); }
 
 @media (max-height: 480px) {
   #panel { max-width: 19.5rem; }
