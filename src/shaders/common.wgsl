@@ -1,0 +1,157 @@
+struct Frame {
+  viewProj: mat4x4f,
+  prevViewProj: mat4x4f,
+  sunViewProj: mat4x4f,
+  handViewProj: mat4x4f, // first-person scythe, drawn with its own lens
+  cam: vec4f,    // xyz, w: simulation time
+  right: vec4f,  // scaled to the image plane, w: width in pixels
+  up: vec4f,     // scaled to the image plane, w: height in pixels
+  fwd: vec4f,    // w: size of one pixel at distance 1
+  sun: vec4f,    // direction to the sun, w: 1 in sky view, 0 on the ground
+  player: vec4f, // feet, w: radius that parts the grass
+  fx: vec4f,     // flash, motion blur, blast count, grass density
+  fx2: vec4f,    // wall clock, desaturate, aspect, god ray strength
+  blasts: array<vec4f, 12>, // xyz, w: time of detonation
+}
+struct Plot {
+  origin: vec2f, // where the cut started; the wave runs outward from here
+  cutT: f32,
+  growT: f32,
+  tint: f32,     // aim highlight
+  kind: f32,     // 0: scythed, 1: blown away
+  pad: vec2f,
+}
+
+@group(0) @binding(0) var<uniform> F: Frame;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var clampS: sampler;
+@group(0) @binding(3) var shadowS: sampler_comparison;
+@group(0) @binding(4) var shadowT: texture_depth_2d;
+@group(0) @binding(5) var noiseT: texture_2d<f32>;
+@group(0) @binding(6) var skyT: texture_2d<f32>;
+@group(0) @binding(7) var heightT: texture_2d<f32>;
+@group(0) @binding(8) var<storage, read> plots: array<Plot>;
+
+const PI = 3.14159265;
+const PLOT = 2.2;
+const HALF = 9.9;
+const SEA = -46.0;
+const SUN = vec3f(1.0, 0.77, 0.5) * 6.2;
+const WIND = vec2f(0.86, 0.5);
+
+fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
+
+fn pcg4(v0: vec4u) -> vec4f {
+  var v = v0 * 1664525u + 1013904223u;
+  v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+  v ^= v >> vec4u(16u);
+  v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+  return vec4f(v) / 4294967295.0;
+}
+
+/// Clear-sky color without clouds. Also the color distance fades into.
+fn skyBase(d: vec3f) -> vec3f {
+  let y = max(d.y, 0.0);
+  let s = max(dot(d, F.sun.xyz), 0.0);
+  let toSun = 0.5 + 0.5 * dot(normalize(d.xz + 1e-5), normalize(F.sun.xz));
+  let zenith = vec3f(0.035, 0.14, 0.45);
+  let mid = vec3f(0.12, 0.34, 0.75);
+  let horizon = mix(vec3f(0.5, 0.68, 0.86), vec3f(0.98, 0.78, 0.56), pow(toSun, 3.0));
+  var c = mix(mid, zenith, smoothstep(0.08, 0.75, y));
+  c = mix(c, horizon, exp(-y * 9.0));
+  c += vec3f(1.0, 0.66, 0.36) * (pow(s, 9.0) * 0.2 + pow(s, 60.0) * 0.5 + pow(s, 600.0) * 2.6);
+  return c;
+}
+
+fn skyUV(d: vec3f) -> vec2f {
+  let e = asin(clamp(d.y, 0.0, 1.0)) / (PI * 0.5);
+  return vec2f(atan2(d.x, -d.z) / (2.0 * PI) + 0.5, sqrt(e));
+}
+fn skyAt(d: vec3f, lod: f32) -> vec3f {
+  return textureSampleLevel(skyT, clampS, skyUV(d), lod).rgb;
+}
+
+fn fog(c: vec3f, p: vec3f) -> vec3f {
+  let v = p - F.cam.xyz;
+  let dist = length(v);
+  let d = v / max(dist, 1e-4);
+  let f = 1.0 - exp(-max(dist - 12.0, 0.0) * 0.00042);
+  let glow = pow(max(dot(d, F.sun.xyz), 0.0), 5.0);
+  let near = (1.0 - exp(-dist * 0.006)) * 0.07 * glow;
+  let col = skyBase(normalize(vec3f(d.x, 0.045, d.z)));
+  return mix(c, col * 0.92, f) + SUN * 0.12 * near;
+}
+
+fn ambient(n: vec3f) -> vec3f {
+  let up = n.y * 0.5 + 0.5;
+  let toSun = sat(dot(n, normalize(vec3f(F.sun.x, 0.25, F.sun.z))) * 0.5 + 0.5);
+  return mix(vec3f(0.12, 0.15, 0.08), vec3f(0.3, 0.44, 0.68), up) + vec3f(0.26, 0.17, 0.09) * toSun;
+}
+
+fn cloudShade(p: vec3f) -> f32 {
+  let n = textureSampleLevel(noiseT, samp, p.xz * 0.0035 - WIND * F.cam.w * 0.004, 0.0).r;
+  return mix(0.55, 1.0, smoothstep(0.3, 0.52, n));
+}
+
+fn shadow(p: vec3f, n: vec3f, spread: f32, seed: f32) -> f32 {
+  let q = F.sunViewProj * vec4f(p + n * 0.03 + F.sun.xyz * 0.03, 1.0);
+  let uv = q.xy * vec2f(0.5, -0.5) + 0.5;
+  let a = seed * 6.283;
+  let r = mat2x2f(cos(a), sin(a), -sin(a), cos(a));
+  let px = spread / 2048.0;
+  var s = 0.0;
+  s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(0.7, 0.2) * px, q.z - 0.0006);
+  s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(-0.3, 0.8) * px, q.z - 0.0006);
+  s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(-0.7, -0.4) * px, q.z - 0.0006);
+  s += textureSampleCompareLevel(shadowT, shadowS, uv + r * vec2f(0.3, -0.7) * px, q.z - 0.0006);
+  let edge = smoothstep(17.0, 24.0, length(p.xz));
+  return mix(s * 0.25, 1.0, edge);
+}
+
+/// Firelight from recent explosions.
+fn blastLight(p: vec3f, n: vec3f) -> vec3f {
+  var c = vec3f(0.0);
+  for (var i = 0u; i < u32(F.fx.z); i++) {
+    let b = F.blasts[i];
+    let age = F.cam.w - b.w;
+    if (age < 0.0 || age > 1.6) { continue; }
+    let v = b.xyz + vec3f(0.0, 1.6 + age * 2.0, 0.0) - p;
+    let d2 = dot(v, v);
+    c += vec3f(1.0, 0.42, 0.1) * 95.0 * exp(-age * 4.2) / (2.0 + d2) * (0.45 + 0.55 * sat(dot(n, v * inverseSqrt(d2))));
+  }
+  return c;
+}
+
+/// x: how scorched the ground is, y: crater depth.
+fn scorch(p: vec2f) -> vec2f {
+  var s = 0.0;
+  var h = 0.0;
+  for (var i = 0u; i < u32(F.fx.z); i++) {
+    let b = F.blasts[i];
+    if (F.cam.w < b.w) { continue; }
+    let d = length(p - b.xz);
+    s = max(s, smoothstep(3.4, 0.7, d));
+    h += -0.55 * exp(-d * d * 1.5) + 0.2 * exp(-(d - 1.35) * (d - 1.35) * 7.0);
+  }
+  return vec2f(s, h);
+}
+
+fn terrainY(p: vec2f) -> f32 {
+  let u = sign(p) * sqrt(abs(p) / 900.0) * 0.5 + 0.5;
+  let t = clamp(u * 640.0 - 0.5, vec2f(0.0), vec2f(638.0));
+  let i = vec2i(t);
+  let f = fract(t);
+  let a = mix(textureLoad(heightT, i, 0).r, textureLoad(heightT, i + vec2i(1, 0), 0).r, f.x);
+  let b = mix(textureLoad(heightT, i + vec2i(0, 1), 0).r, textureLoad(heightT, i + vec2i(1, 1), 0).r, f.x);
+  return mix(a, b, f.y);
+}
+
+fn dither(p: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+}
+
+struct FullOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn fullscreen(@builtin(vertex_index) i: u32) -> FullOut {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return FullOut(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
+}

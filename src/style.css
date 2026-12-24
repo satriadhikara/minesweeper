@@ -1,0 +1,75 @@
+:root {
+  --bone: #f6efdd;
+  --shade: rgb(12 22 14 / 0.62);
+  --flag: #e0301e;
+  --edge: clamp(20px, 3.4vw, 52px);
+  font-family: 'Saira Variable', system-ui, sans-serif;
+  color: var(--bone);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; overflow: hidden; background: #223a4c; }
+body { user-select: none; -webkit-user-select: none; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1.4s; }
+#view.ready { opacity: 1; }
+#view.point { cursor: pointer; }
+
+#panel, #hud p { text-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 0 22px rgb(0 0 0 / 0.4); }
+#panel {
+  position: fixed; left: var(--edge); bottom: var(--edge); max-width: min(30rem, calc(100vw - 2 * var(--edge)));
+  display: grid; gap: 0.7rem; justify-items: start; transition: opacity 0.35s, visibility 0.35s;
+}
+#panel.away { opacity: 0; visibility: hidden; }
+h1 { font: 400 clamp(2.7rem, 6.4vw, 5.6rem) / 0.95 'Saira Stencil One', sans-serif; letter-spacing: -0.01em; }
+#message { font-size: clamp(1.02rem, 1.35vw, 1.25rem); line-height: 1.45; font-weight: 500; text-wrap: pretty; }
+progress { appearance: none; width: 14rem; height: 3px; border: 0; background: rgb(255 255 255 / 0.25); }
+progress::-webkit-progress-bar { background: rgb(255 255 255 / 0.25); }
+progress::-webkit-progress-value { background: var(--bone); transition: width 0.3s; }
+progress::-moz-progress-bar { background: var(--bone); }
+#score { display: flex; gap: 2.2rem; font-variant-numeric: tabular-nums; }
+#score dt { font-size: 0.95rem; opacity: 0.85; }
+#score dd { font-size: 1.9rem; font-weight: 650; line-height: 1.15; }
+
+button {
+  font: inherit; font-weight: 650; font-size: 1.08rem; color: #1b150c; background: var(--bone);
+  border: 0; border-radius: 3px; padding: 0.62rem 1.15rem; cursor: pointer;
+}
+button:hover { background: #fff; }
+button:active { transform: translateY(1px); }
+button.quiet { color: var(--bone); background: rgb(255 255 255 / 0.13); }
+button.quiet:hover { background: rgb(255 255 255 / 0.22); }
+:focus-visible { outline: 3px solid var(--flag); outline-offset: 3px; }
+#panel button { margin-top: 0.3rem; }
+
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#hud p { position: absolute; }
+#status { top: var(--edge); left: var(--edge); font-size: 1.1rem; font-weight: 500; }
+#status strong { font: 400 2.5rem / 1 'Saira Stencil One', sans-serif; margin-right: 0.2rem; font-variant-numeric: tabular-nums; }
+#clock { top: var(--edge); right: var(--edge); font-size: 2.1rem; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; }
+#keys { bottom: var(--edge); left: var(--edge); display: grid; gap: 0.2rem; font-size: 1.05rem; font-weight: 500; transition: opacity 0.6s; }
+#keys.faint { opacity: 0; }
+#keys kbd { font: inherit; font-weight: 700; margin-right: 0.1rem; }
+#prompt { left: 0; right: 0; top: 56%; text-align: center; font-size: 1.5rem; font-weight: 650; }
+#dot { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--bone); opacity: 0.55; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35); transition: transform 0.12s, opacity 0.12s; }
+#dot.hot { transform: scale(1.7); opacity: 1; }
+#hud:not(.ground) #prompt { left: 0; right: 0; top: 56%; text-align: center; font-size: 1.5rem; font-weight: 650; }
+#dot { display: none; }
+
+dialog {
+  margin: auto; width: min(23rem, calc(100vw - 2rem)); padding: 1.6rem; border: 0; border-radius: 6px;
+  color: inherit; background: var(--shade); backdrop-filter: blur(22px) saturate(1.3);
+}
+dialog[open] { display: grid; gap: 1rem; }
+dialog::backdrop { background: rgb(6 12 8 / 0.35); }
+dialog h2 { font: 400 2.1rem / 1 'Saira Stencil One', sans-serif; }
+dialog label { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-weight: 500; }
+dialog input[type='range'] { width: 10.5rem; accent-color: var(--bone); }
+dialog input[type='checkbox'] { width: 1.2rem; height: 1.2rem; accent-color: var(--bone); }
+dialog select { font: inherit; color: var(--bone); background: rgb(255 255 255 / 0.13); border: 0; border-radius: 3px; padding: 0.35rem 0.6rem; }
+dialog option { color: #1b150c; }
+
+@media (max-width: 640px) {
+  #status strong { font-size: 1.9rem; }
+  #clock { font-size: 1.6rem; }
+}

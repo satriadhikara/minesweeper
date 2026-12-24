@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="First-person Minesweeper in head-high grass. You have a scythe. Some of the plots explode." />
+    <link rel="icon" href="./assets/icon.svg" />
+    <title>Minesweeper</title>
+  </head>
+  <body>
+    <canvas id="view" aria-label="A grass field of 9 by 9 plots on a clifftop"></canvas>
+
+    <div id="hud" hidden>
+      <p id="status"><strong id="mines">10</strong> <span id="mines-label">bombs left</span></p>
+      <p id="clock">0:00</p>
+      <p id="keys"></p>
+      <i id="dot"></i>
+      <p id="prompt" hidden>Click to continue</p>
+    </div>
+
+    <main id="panel">
+      <h1 id="title">Minesweeper</h1>
+      <p id="message">Growing the grass…</p>
+      <progress id="load" max="1" value="0.05" aria-label="Loading"></progress>
+      <dl id="score" hidden></dl>
+      <button id="again" hidden>Grow a new field</button>
+    </main>
+
+    <dialog id="pause">
+      <h2>Paused</h2>
+      <button id="resume" autofocus>Resume</button>
+      <label>Mouse speed <input id="speed" type="range" min="0.3" max="2.5" step="0.1" /></label>
+      <label>Graphics
+        <select id="quality">
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <label>Sound <input id="sound" type="checkbox" /></label>
+      <button id="restart" class="quiet">Grow a new field</button>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
