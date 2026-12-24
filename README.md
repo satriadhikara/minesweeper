@@ -206,6 +206,8 @@ The project deploys as a static site to Cloudflare Workers via `cloudflare.confi
 bun run deploy
 ```
 
+Pushes to `main` also deploy by themselves through [GitHub Actions](.github/workflows/deploy.yml), after lint, tests and the build pass. This needs two repository secrets: `CLOUDFLARE_API_TOKEN` (made from the **Edit Cloudflare Workers** template) and `CLOUDFLARE_ACCOUNT_ID`.
+
 Asset paths are relative, so you can also run `bun run build` and host the `dist` folder on any static file host.
 
 ## Contributing
