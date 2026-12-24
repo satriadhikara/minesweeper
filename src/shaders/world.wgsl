@@ -45,6 +45,31 @@ fn rockAt(a: f32, y: f32, warp: vec2f) -> Rock {
   );
 }
 
+/// Loose straw lying flat on the soil. x: cover, y: shade from straw above, z: hue.
+fn litter(p: vec2f, px: f32) -> vec3f {
+  var o = vec3f(0.0, 1.0, 0.5);
+  let L = normalize(F.sun.xz);
+  for (var i = 0; i < select(5, 3, LITE); i++) {
+    let a = f32(i) * 1.94 + 0.4;
+    let turn = mat2x2f(cos(a), sin(a), -sin(a), cos(a));
+    let q = turn * p + vec2f(f32(i) * 3.7, f32(i) * 1.9);
+    let row = floor(q.y / 0.034);
+    let x = q.x / 0.3 + pcg4(vec4u(bitcast<u32>(i32(row)), u32(i), 5u, 2u)).x * 7.0;
+    let h = pcg4(vec4u(bitcast<vec2u>(vec2i(vec2f(floor(x), row))), u32(i), 77u));
+    if (h.w > 0.72) { continue; }
+    let u = fract(x) - 0.5;
+    let y = (fract(q.y / 0.034) - 0.5) * 0.034 - ((h.x - 0.5) * 0.034 * u + (h.y - 0.5) * 0.028 * (u * u - 0.1));
+    let long = smoothstep(0.5, 0.42, abs(u) + h.z * 0.16);
+    let half = 0.0012 + 0.0016 * h.y;
+    // The shadow falls on the side away from the sun.
+    let away = -sign((turn * L).y);
+    o.y *= 1.0 - 0.5 * long * smoothstep(0.009 + px, 0.0, abs(y - away * 0.004));
+    let c = long * smoothstep(half + px, max(half - px, 0.0), abs(y)) * min(1.0, half * 2.0 / px);
+    o = mix(o, vec3f(max(o.x, c), 1.0, h.x), c);
+  }
+  return o;
+}
+
 @fragment fn terrainFS(in: TerrainOut) -> @location(0) vec4f {
   let p = in.world;
   let dist = distance(p, F.cam.xyz);
@@ -81,7 +106,20 @@ fn rockAt(a: f32, y: f32, warp: vec2f) -> Rock {
   // Soil and straw under the grass.
   let soil = mix(vec3f(0.085, 0.055, 0.032), vec3f(0.2, 0.14, 0.075), n1.r * 0.6 + fine.b * 0.5);
   let straw = vec3f(0.33, 0.27, 0.12) * (0.6 + 0.7 * fine.r);
-  let ground = mix(soil, straw, smoothstep(0.35, 0.8, n1.g * 0.55 + n2.a * 0.3 + fine.a * 0.25));
+  var ground = mix(soil, straw, smoothstep(0.35, 0.8, n1.g * 0.55 + n2.a * 0.3 + fine.a * 0.25));
+  // Up close the soil breaks into crumbs, with straw strewn over it.
+  let crumb = textureSample(noiseT, samp, p.xz * 2.3);
+  let grit = textureSample(noiseT, samp, mat2x2f(0.6, 0.8, -0.8, 0.6) * p.xz * 5.9);
+  let foot = max(length(fwidth(p.xz)) * 0.7, 1e-4);
+  let close = smoothstep(11.0, 4.0, dist) * step(max(abs(p.x), abs(p.z)), HALF + 1.0) * (1.0 - burn.x);
+  if (close > 0.0) {
+    let hay = litter(p.xz + (n1.rg - 0.5) * 0.25, foot);
+    let dark = mix(0.5, 1.3, smoothstep(0.2, 0.7, crumb.a * 0.6 + grit.r * 0.5));
+    let bare = mix(soil * 0.9, straw * 0.8, smoothstep(0.45, 0.85, n1.g * 0.55 + n2.a * 0.3 + fine.a * 0.25)) * dark;
+    let stalk = mix(vec3f(0.24, 0.18, 0.075), vec3f(0.46, 0.37, 0.17), hay.z);
+    ground = mix(ground, mix(bare * hay.y, stalk, hay.x), close);
+    n = normalize(n + vec3f(crumb.r - 0.5 + (grit.r - 0.5) * 0.7, 0.0, crumb.g - 0.5 + (grit.g - 0.5) * 0.7) * 1.1 * close * (1.0 - hay.x));
+  }
   // From a distance the ground takes the color of the grass that covers it.
   let turf = mix(vec3f(0.07, 0.125, 0.022), vec3f(0.19, 0.225, 0.055), n2.r * 0.7 + n3.g * 0.4) * (0.7 + 0.5 * n1.r);
   let field = max(abs(p.x), abs(p.z));
