@@ -88,3 +88,6 @@ export function rng(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
+
+/** Vertical field of view, opened up on narrow screens so enough still shows at the sides. */
+export const widen = (fov: number, aspect: number) => Math.max(fov, 2 * Math.atan(0.5 / aspect))

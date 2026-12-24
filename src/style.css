@@ -3,24 +3,32 @@
   --shade: rgb(12 22 14 / 0.62);
   --flag: #e0301e;
   --edge: clamp(20px, 3.4vw, 52px);
+  /* Clear of notches and rounded corners. */
+  --top: max(var(--edge), env(safe-area-inset-top));
+  --right: max(var(--edge), env(safe-area-inset-right));
+  --bottom: max(var(--edge), env(safe-area-inset-bottom));
+  --left: max(var(--edge), env(safe-area-inset-left));
   font-family: 'Saira Variable', system-ui, sans-serif;
   color: var(--bone);
   color-scheme: dark;
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html, body { height: 100%; overflow: hidden; background: #223a4c; }
-body { user-select: none; -webkit-user-select: none; }
-#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1.4s; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: #223a4c; }
+body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#view { touch-action: none; position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1.4s; }
 #view.ready { opacity: 1; }
 #view.point { cursor: pointer; }
 
 #panel, #hud p { text-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 0 22px rgb(0 0 0 / 0.4); }
 #panel {
-  position: fixed; left: var(--edge); bottom: var(--edge); max-width: min(30rem, calc(100vw - 2 * var(--edge)));
+  position: fixed; left: var(--left); bottom: var(--bottom); max-width: min(30rem, calc(100vw - 2 * var(--edge)));
   display: grid; gap: 0.7rem; justify-items: start; transition: opacity 0.35s, visibility 0.35s;
 }
 #panel.away { opacity: 0; visibility: hidden; }
+/* Plots under the text stay clickable. */
+#panel { pointer-events: none; }
+#panel button { pointer-events: auto; }
 h1 { font: 400 clamp(2.7rem, 6.4vw, 5.6rem) / 0.95 'Saira Stencil One', sans-serif; letter-spacing: -0.01em; }
 #message { font-size: clamp(1.02rem, 1.35vw, 1.25rem); line-height: 1.45; font-weight: 500; text-wrap: pretty; }
 progress { appearance: none; width: 14rem; height: 3px; border: 0; background: rgb(255 255 255 / 0.25); }
@@ -44,17 +52,43 @@ button.quiet:hover { background: rgb(255 255 255 / 0.22); }
 
 #hud { position: fixed; inset: 0; pointer-events: none; }
 #hud p { position: absolute; }
-#status { top: var(--edge); left: var(--edge); font-size: 1.1rem; font-weight: 500; }
+#status { top: var(--top); left: var(--left); font-size: 1.1rem; font-weight: 500; }
 #status strong { font: 400 2.5rem / 1 'Saira Stencil One', sans-serif; margin-right: 0.2rem; font-variant-numeric: tabular-nums; }
-#clock { top: var(--edge); right: var(--edge); font-size: 2.1rem; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; }
-#keys { bottom: var(--edge); left: var(--edge); display: grid; gap: 0.2rem; font-size: 1.05rem; font-weight: 500; transition: opacity 0.6s; }
+#clock { top: var(--top); right: var(--right); font-size: 2.1rem; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; }
+#keys { bottom: var(--bottom); left: var(--left); display: grid; gap: 0.2rem; font-size: 1.05rem; font-weight: 500; transition: opacity 0.6s; }
 #keys.faint { opacity: 0; }
 #keys kbd { font: inherit; font-weight: 700; margin-right: 0.1rem; }
 #prompt { left: 0; right: 0; top: 56%; text-align: center; font-size: 1.5rem; font-weight: 650; }
 #dot { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--bone); opacity: 0.55; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35); transition: transform 0.12s, opacity 0.12s; }
-#dot.hot { transform: scale(1.7); opacity: 1; }
-#hud:not(.ground) #prompt { left: 0; right: 0; top: 56%; text-align: center; font-size: 1.5rem; font-weight: 650; }
-#dot { display: none; }
+#hud.hot #dot { transform: scale(1.7); opacity: 1; }
+#hud:not(.ground) :is(#prompt, #dot) { display: none; }
+
+/* Touch controls */
+#stick, #cut, #flag, #tools { display: none; }
+.touch #hud.ground :is(#stick, #cut, #flag) { display: block; }
+.touch #hud.live #tools { display: flex; }
+#hud button {
+  pointer-events: auto; touch-action: none; border-radius: 99px; color: var(--bone); background: var(--shade);
+  box-shadow: inset 0 0 0 1.5px rgb(246 239 221 / 0.4);
+}
+#cut, #flag { position: absolute; padding: 0; opacity: 0.75; transition: opacity 0.12s; }
+#cut { width: 92px; height: 92px; right: var(--right); bottom: var(--bottom); font-size: 1.3rem; }
+#flag { width: 72px; height: 72px; right: calc(var(--right) + 100px); bottom: calc(var(--bottom) + 2px); }
+#hud.hot :is(#cut, #flag) { opacity: 1; }
+#hud button:active { transform: none; color: #1b150c; background: var(--bone); }
+#tools { position: absolute; top: calc(var(--top) + 3.1rem); right: var(--right); gap: 0.5rem; }
+#tools button { font-size: 0.98rem; padding: 0.6rem 1rem; min-height: 44px; }
+#stick {
+  position: absolute; width: 116px; height: 116px; margin: -58px; opacity: 0.5; border-radius: 50%;
+  left: calc(var(--left) + 58px); top: calc(100% - var(--bottom) - 58px);
+  background: rgb(12 22 14 / 0.3); box-shadow: inset 0 0 0 1.5px rgb(246 239 221 / 0.5);
+}
+#stick::after {
+  content: ''; position: absolute; inset: 33px; border-radius: 50%; background: var(--bone); opacity: 0.8;
+  transform: translate(var(--x, 0), var(--y, 0));
+}
+#stick.held { opacity: 0.85; }
+.touch #keys { top: calc(var(--top) + 3.1rem); bottom: auto; max-width: calc(100vw - var(--left) - var(--right) - 11.5rem); }
 
 dialog {
   margin: auto; width: min(23rem, calc(100vw - 2rem)); padding: 1.6rem; border: 0; border-radius: 6px;
@@ -69,6 +103,9 @@ dialog input[type='checkbox'] { width: 1.2rem; height: 1.2rem; accent-color: var
 dialog select { font: inherit; color: var(--bone); background: rgb(255 255 255 / 0.13); border: 0; border-radius: 3px; padding: 0.35rem 0.6rem; }
 dialog option { color: #1b150c; }
 
+@media (max-height: 480px) {
+  #panel { max-width: 19.5rem; }
+}
 @media (max-width: 640px) {
   #status strong { font-size: 1.9rem; }
   #clock { font-size: 1.6rem; }

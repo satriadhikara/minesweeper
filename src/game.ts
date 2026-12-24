@@ -1,6 +1,6 @@
 import { Board, CELLS, COLS, MINES, type Status } from './board'
 import { Effects } from './effects'
-import { add, chain, clamp, lerp, mix3, mul, norm, rotX, rotY, rotZ, scale, smooth, translate, type M4, type V3 } from './math'
+import { add, chain, clamp, lerp, mix3, mul, norm, rotX, rotY, rotZ, scale, smooth, translate, widen, type M4, type V3 } from './math'
 import { BURIED, FlagBody, POLE, SignBody, STEP } from './physics'
 import { aim, cellAt, cellCenter, EYE, Player, signHeight } from './player'
 import { HALF, PLOT, SUN_DIR, cameraMatrix, type Camera, type Instance, type PlotState, type Renderer } from './renderer'
@@ -56,7 +56,12 @@ export class Game {
   clock = 0
   paused = false
   keys = new Set<string>()
+  /** Where the pointer is, from -1 to 1 each way. */
   mouse: [number, number] | null = null
+  /** The thumb stick on touch screens. */
+  stick: { move: [number, number]; run: boolean } = { move: [0, 0], run: false }
+  /** Fingers cover what they point at, so the view must hold still under them. */
+  touch = false
   target = -1
   calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -104,8 +109,9 @@ export class Game {
   private skyShot = (): Camera => {
     // Pull back on narrow screens so the whole field always fits.
     const aspect = this.renderer.aspect()
-    const k = Math.max(1, 1.32 / aspect)
-    const m = this.mouse && !this.calm ? this.mouse : [0, 0]
+    // Upright phones get a tighter fit, so a plot is still big enough to tap.
+    const k = Math.max(1, (aspect < 1 ? 1 : 1.32) / aspect)
+    const m = this.mouse && !this.calm && !this.touch ? this.mouse : [0, 0]
     // Slide the field out from under the title, sideways if there is room.
     const s = this.aside
     const x = aspect > 1.45 ? -6.4 * s : 0, z = aspect > 1.45 ? 0 : 5 * s
@@ -118,7 +124,7 @@ export class Game {
     const s = p.stride * 2.1
     return {
       pos: [p.pos[0] + Math.cos(p.yaw) * Math.sin(s) * 0.02 * bob, EYE - this.dip + Math.abs(Math.sin(s)) * 0.035 * bob, p.pos[2] - Math.sin(p.yaw) * Math.sin(s) * 0.02 * bob],
-      yaw: p.yaw, pitch: p.pitch, roll: Math.sin(s) * 0.004 * bob, fov: 1.2,
+      yaw: p.yaw, pitch: p.pitch, roll: Math.sin(s) * 0.004 * bob, fov: widen(1.2, this.renderer.aspect()),
     }
   }
 
@@ -132,6 +138,12 @@ export class Game {
   }
 
   // ---- Actions
+
+  /** Aims from the sky right away, without waiting for the next frame. */
+  point(at: [number, number] | null) {
+    this.mouse = at
+    this.updateTarget(0)
+  }
 
   /** Click in sky view. Returns true when the player is about to land. */
   pick(): boolean {
@@ -478,7 +490,10 @@ export class Game {
 
     if (this.mode === 'ground' && !this.paused) {
       const k = (...c: string[]) => (c.some((x) => this.keys.has(x)) ? 1 : 0)
-      this.player.update(this.board, dt, [k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp')], !!k('ShiftLeft', 'ShiftRight'))
+      const { move, run } = this.stick
+      this.player.update(this.board, dt, [
+        k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + move[0], k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp') + move[1],
+      ], run || !!k('ShiftLeft', 'ShiftRight'))
       if (this.player.stride - this.lastStep > 1.45) {
         this.lastStep = this.player.stride
         this.sound.step()

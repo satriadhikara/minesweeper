@@ -4,6 +4,7 @@ import './style.css'
 import { Sound } from './audio'
 import { Game, type Mode } from './game'
 import { QUALITY, Renderer } from './renderer'
+import { Touch } from './touch'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const canvas = $<HTMLCanvasElement>('view')
@@ -51,41 +52,46 @@ function hints(list: [string, string][]) {
 }
 
 async function boot() {
-  if (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches)
-    return stop('Minesweeper', 'This game needs a mouse and keyboard. Open it on a computer.')
-
+  // Follows the last thing used, so a tablet with a mouse can switch at any time.
+  let touch = matchMedia('(pointer: coarse)').matches
   const load = $<HTMLProgressElement>('load')
   let renderer: Renderer
   try {
-    renderer = await Renderer.create(canvas, (t) => (load.value = t))
+    renderer = await Renderer.create(canvas, touch, (t) => (load.value = t))
   } catch (e) {
     console.error(e)
     const missing = e instanceof Error && e.message === 'no-webgpu'
     return stop('Minesweeper', missing
-      ? 'This browser cannot run WebGPU. Try a current version of Chrome, Edge or Safari.'
+      ? touch
+        ? 'This browser cannot run WebGPU. Try Safari on iOS 26 or later, or a current Chrome on Android.'
+        : 'This browser cannot run WebGPU. Try a current version of Chrome, Edge or Safari.'
       : 'The graphics failed to start. Reload the page to try again.')
   }
   load.hidden = true
 
   const sound = new Sound()
   let sensitivity = Number(store.get('speed')) || 1
-  let quality = store.get('quality') ?? 'high'
-  if (!(quality in QUALITY)) quality = 'high'
+  let quality = store.get('quality') ?? ''
+  if (!(quality in QUALITY)) quality = touch ? 'low' : 'high'
   renderer.quality = QUALITY[quality]
   sound.on = store.get('sound') !== 'off'
 
-  // On the ground the game runs only while it holds the mouse. Browsers refuse to
+  // With a mouse, the game on the ground runs only while it holds that mouse. Browsers refuse to
   // hand the mouse back for about a second after Escape, so keep asking, and show
   // a prompt that a click can answer in the meantime.
   const grounded = () => game.mode === 'ground' || game.mode === 'dive'
   const sync = () => {
-    const held = document.pointerLockElement === canvas
+    const held = touch || document.pointerLockElement === canvas
     game.paused = pause.open || (game.mode === 'ground' && !held)
     $('prompt').hidden = pause.open || !game.paused
-    if (game.paused) game.keys.clear()
+    if (game.paused) {
+      game.keys.clear()
+      fingers.reset()
+    }
   }
   let attempt = 0
   const lock = async () => {
+    if (touch) return
     const mine = ++attempt
     for (let i = 0; i < 12 && mine === attempt && grounded() && !pause.open && !document.pointerLockElement; i++) {
       try {
@@ -103,13 +109,20 @@ async function boot() {
 
   let cuts = 0
   const onMode = (mode: Mode) => {
-    hud.classList.toggle('ground', mode === 'ground')
     const live = game.board.status === 'live'
+    hud.classList.toggle('ground', mode === 'ground')
+    hud.classList.toggle('live', live && (mode === 'ground' || mode === 'sky'))
+    $('view-switch').textContent = mode === 'sky' ? 'Land' : 'Sky'
+    fingers.reset()
     if (mode === 'ground') {
       panel.classList.add('away')
-      hints([['Click', 'cut'], ['Right click', 'flag'], ['W A S D', 'walk'], ['Tab', 'view from the sky']])
+      hints(touch
+        ? [['Left thumb', 'walk'], ['Right thumb', 'look']]
+        : [['Click', 'cut'], ['Right click', 'flag'], ['W A S D', 'walk'], ['Tab', 'view from the sky']])
       if (cuts > 6) $('keys').classList.add('faint')
-    } else if (mode === 'sky' && live) hints([['Click an open plot', 'to land there'], ['Tab', 'drop back down']])
+    } else if (mode === 'sky' && live) hints(touch
+      ? [['Tap an open plot', 'to land there']]
+      : [['Click an open plot', 'to land there'], ['Tab', 'drop back down']])
     else hints([])
     if (mode === 'thrown' || mode === 'rise') document.exitPointerLock()
     sync()
@@ -128,6 +141,7 @@ async function boot() {
       again.focus({ preventScroll: true })
     },
   })
+  const fingers = new Touch(game, canvas, $('stick'), () => sensitivity, () => panel.classList.add('away'))
   const regrow = () => {
     game.regrow()
     cuts = 0
@@ -140,20 +154,50 @@ async function boot() {
   canvas.classList.add('ready')
 
   // ---- Input
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+  const follow = (e: PointerEvent) => {
+    const now = e.pointerType !== 'mouse'
+    if (now !== touch) setTouch(now)
+  }
+  const setTouch = (on: boolean) => {
+    touch = game.touch = on
+    document.body.classList.toggle('touch', on)
+    onMode(game.mode)
+  }
+  setTouch(touch)
+  addEventListener('pointerdown', follow, true)
+  addEventListener('pointermove', follow, true)
+  // Phones allow sound only once a finger lifts.
+  addEventListener('pointerup', () => sound.start())
+  const strike = () => {
+    game.strike()
+    if (++cuts > 6) $('keys').classList.add('faint')
+  }
+  const press = (id: string, act: () => void) => $(id).addEventListener('pointerdown', (e) => {
+    act()
+    fingers.look(e)
+  })
+  press('cut', strike)
+  press('flag', () => game.flag())
+  $('menu').addEventListener('click', openMenu)
+  $('view-switch').addEventListener('click', () => {
+    if (game.mode === 'ground') game.rise()
+    else if (game.dropBack()) void lock()
+  })
+
+  // Browsers replay a tap as mouse events. The fingers have already handled it.
+  addEventListener('contextmenu', (e) => e.preventDefault())
   addEventListener('mousemove', (e) => {
+    if (touch) return
     game.mouse = [(e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2]
     if (document.pointerLockElement === canvas) game.look(e.movementX, e.movementY, sensitivity)
   })
   document.addEventListener('mouseleave', () => (game.mouse = null))
   canvas.addEventListener('mousedown', (e) => {
+    if (touch) return
     sound.start()
     if (game.mode === 'ground') {
       if (!document.pointerLockElement) return void lock()
-      if (e.button === 0) {
-        game.strike()
-        if (++cuts > 6) $('keys').classList.add('faint')
-      }
+      if (e.button === 0) strike()
       if (e.button === 2) game.flag()
     } else if (e.button === 0 && game.pick()) {
       panel.classList.add('away')
@@ -182,7 +226,7 @@ async function boot() {
   addEventListener('keyup', (e) => game.keys.delete(e.code))
   addEventListener('blur', () => game.keys.clear())
   document.addEventListener('pointerlockchange', () => {
-    if (!document.pointerLockElement && game.mode === 'ground') openMenu()
+    if (!touch && !document.pointerLockElement && game.mode === 'ground') openMenu()
     sync()
   })
 
@@ -232,7 +276,7 @@ async function boot() {
     $('mines').textContent = String(left)
     $('mines-label').textContent = left === 1 ? 'bomb left' : 'bombs left'
     $('clock').textContent = clock(game.clock)
-    $('dot').classList.toggle('hot', game.canAct)
+    hud.classList.toggle('hot', game.mode === 'ground' && game.canAct)
     canvas.classList.toggle('point', game.mode === 'sky' && game.canAct)
     requestAnimationFrame(tick)
   }

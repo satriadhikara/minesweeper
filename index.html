@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="description" content="First-person Minesweeper in head-high grass. You have a scythe. Some of the plots explode." />
     <link rel="icon" href="./assets/icon.svg" />
     <title>Minesweeper</title>
@@ -16,6 +16,13 @@
       <p id="keys"></p>
       <i id="dot"></i>
       <p id="prompt" hidden>Click to continue</p>
+      <div id="stick"></div>
+      <button id="cut">Cut</button>
+      <button id="flag">Flag</button>
+      <div id="tools">
+        <button id="view-switch">Sky</button>
+        <button id="menu">Pause</button>
+      </div>
     </div>
 
     <main id="panel">
@@ -29,7 +36,7 @@
     <dialog id="pause">
       <h2>Paused</h2>
       <button id="resume" autofocus>Resume</button>
-      <label>Mouse speed <input id="speed" type="range" min="0.3" max="2.5" step="0.1" /></label>
+      <label>Look speed <input id="speed" type="range" min="0.3" max="2.5" step="0.1" /></label>
       <label>Graphics
         <select id="quality">
           <option value="low">Low</option>

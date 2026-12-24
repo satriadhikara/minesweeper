@@ -59,7 +59,7 @@ export class Player {
 
   update(board: Board, dt: number, move: [number, number], run: boolean) {
     const l = Math.hypot(...move)
-    const speed = l ? (run ? 5.4 : 3.5) : 0
+    const speed = (run ? 5.4 : 3.5) * Math.min(1, l)
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw)
     const mx = l ? move[0] / l : 0, mz = l ? move[1] / l : 0
     const target = [(mx * c + mz * s) * speed, (-mx * s + mz * c) * speed]

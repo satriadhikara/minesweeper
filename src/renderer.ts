@@ -8,7 +8,7 @@ import postSrc from './shaders/post.wgsl?raw'
 import treesSrc from './shaders/trees.wgsl?raw'
 import worldSrc from './shaders/world.wgsl?raw'
 import { CELLS, COLS } from './board'
-import { cameraWorld, clamp, lightMatrix, mmul, norm, perspective, rigidInverse, type M4, type V3 } from './math'
+import { cameraWorld, clamp, lightMatrix, mmul, norm, perspective, rigidInverse, widen, type M4, type V3 } from './math'
 import { buildMeshes, MESH_STRIDE } from './mesh'
 import { CLOTH_POINTS } from './physics'
 import { buildNoise, buildTerrain, NOISE_SIZE, terrainHeight } from './terrain'
@@ -113,7 +113,8 @@ export class Renderer {
     this.chunkData = new Float32Array(chunks)
   }
 
-  static async create(canvas: HTMLCanvasElement, progress: (t: number) => void) {
+  /** `small` bakes a lighter sky in shorter steps, for phones. */
+  static async create(canvas: HTMLCanvasElement, small: boolean, progress: (t: number) => void) {
     if (!navigator.gpu) throw new Error('no-webgpu')
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
     if (!adapter) throw new Error('no-webgpu')
@@ -122,7 +123,7 @@ export class Renderer {
     const context = canvas.getContext('webgpu')!
     const format = navigator.gpu.getPreferredCanvasFormat()
     context.configure({ device, format, alphaMode: 'opaque' })
-    return new Renderer(canvas, device, context, await buildResources(device, format, progress))
+    return new Renderer(canvas, device, context, await buildResources(device, format, small, progress))
   }
 
   get lost() {
@@ -182,7 +183,7 @@ export class Renderer {
     const world = cameraMatrix(cam)
     const inv = rigidInverse(world)
     const viewProj = mmul(perspective(cam.fov, aspect, 0.05), inv)
-    const handProj = mmul(perspective(1.08, aspect, 0.05), inv)
+    const handProj = mmul(perspective(widen(1.08, aspect), aspect, 0.05), inv)
     const tan = Math.tan(cam.fov / 2)
     const f = this.frame
     f.set(viewProj, 0)
@@ -354,7 +355,7 @@ export class Renderer {
 
 }
 
-async function buildResources(device: GPUDevice, format: GPUTextureFormat, progress: (t: number) => void) {
+async function buildResources(device: GPUDevice, format: GPUTextureFormat, small: boolean, progress: (t: number) => void) {
   const U = GPUBufferUsage, T = GPUTextureUsage
   const breathe = () => new Promise((r) => setTimeout(r))
   const upload = (data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, usage: number) => {
@@ -402,7 +403,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
   const shadowTex = device.createTexture({ size: [SHADOW, SHADOW], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const noShadow = device.createTexture({ size: [1, 1], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const black = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING })
-  const SKY_W = 6144, SKY_H = 1536, SKY_MIPS = 9
+  const SKY_W = small ? 4096 : 6144, SKY_H = SKY_W / 4, SKY_MIPS = 9
   const RT = T.TEXTURE_BINDING | T.RENDER_ATTACHMENT
   const skyTex = device.createTexture({ size: [SKY_W, SKY_H], mipLevelCount: SKY_MIPS, format: HDR, usage: RT })
   const airTex = device.createTexture({ size: [512, 128], format: HDR, usage: RT })
@@ -609,7 +610,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
   const bare = makeGroup0({})
   const onTile = (rect: GPUBuffer) => one(tileLayout, { buffer: rect })
   await tiled(heightTex, pipes.heights, bare, onTile, 2, 2, 0.6, 0.65)
-  await tiled(reliefTex, pipes.relief, makeGroup0({ height: heightTex }), onTile, 4, 4, 0.65, 0.72)
+  await tiled(reliefTex, pipes.relief, makeGroup0({ height: heightTex }), onTile, small ? 8 : 4, small ? 8 : 4, 0.65, 0.72)
   run(plant, [makeGroup0({ height: heightTex, relief: reliefTex }), device.createBindGroup({
     layout: plantLayout, entries: [{ binding: 1, resource: { buffer: treeBuf } }, { binding: 2, resource: { buffer: treeCount } }],
   })], TREE_GRID / 8, TREE_GRID / 8, 4)
@@ -633,7 +634,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, progr
   // The sky.
   run(volume, [bare, device.createBindGroup({ layout: volumeLayout, entries: [{ binding: 3, resource: cloudTex.createView() }] })], 32, 32, 32)
   draw(airTex, pipes.air, [bare])
-  await tiled(skyTex, pipes.bake, makeGroup0({ air: airTex }), (rect) => one(cloudLayout, { buffer: rect }, cloudTex.createView(), wrap), 8, 4, 0.72, 1)
+  await tiled(skyTex, pipes.bake, makeGroup0({ air: airTex }), (rect) => one(cloudLayout, { buffer: rect }, cloudTex.createView(), wrap), 8, small ? 8 : 4, 0.72, 1)
   mips(skyTex, pipes.down)
   cloudTex.destroy()
 

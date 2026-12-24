@@ -13,7 +13,7 @@ pnpm install
 pnpm dev
 ```
 
-Needs a browser with WebGPU, plus a mouse and keyboard. `pnpm build` writes a static site to `.cloudflare/output`. `pnpm test` checks the rules, walking, aiming and physics.
+Needs a browser with WebGPU. It plays with a mouse and keyboard, or by touch on phones and tablets. `pnpm build` writes a static site to `.cloudflare/output`. `pnpm test` checks the rules, walking, aiming and physics.
 
 `pnpm run deploy` publishes it to Cloudflare Workers, at the domain set in `cloudflare.config.ts`.
 
@@ -30,6 +30,16 @@ Pick a plot from the sky. The first cut is always safe and opens a clearing, and
 | Tab | Rise to the sky, or drop back down. Click any open plot to land there |
 | Esc | Pause and settings |
 
+On a touch screen:
+
+| Input | Action |
+| --- | --- |
+| Tap a plot in the sky | Cut it or land on it. Slide before lifting to change plots |
+| Left thumb | Walk. Push past the ring to run |
+| Right thumb | Look around |
+| Cut, Flag | Act on the plot at the center dot |
+| Sky, Land, Pause | Rise, drop back down, pause and settings |
+
 Uncut grass blocks your way. Flagged plots can be walked through.
 
 ## Code
@@ -38,6 +48,7 @@ Uncut grass blocks your way. Flagged plots can be walked through.
 | --- | --- |
 | `src/board.ts` | Minesweeper rules, independent of everything else |
 | `src/game.ts` | Game flow, camera moves, scythe and prop animation |
+| `src/touch.ts` | Thumb stick, looking and tapping on touch screens |
 | `src/player.ts` | Walking, collision and aiming |
 | `src/physics.ts` | Flags and signs as simulated bodies: throws, springy poles, cloth, blasts |
 | `src/renderer.ts` | WebGPU setup and the render passes |
