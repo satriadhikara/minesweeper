@@ -228,7 +228,8 @@ function glove(m: MeshBuilder, center: V3, side: 1 | -1, elbow: V3) {
 
 export type MeshName = keyof ReturnType<typeof buildMeshes>['ranges']
 
-export function buildMeshes() {
+/** `small` grows simpler palms, for phones. */
+export function buildMeshes(small = false) {
   const m = new MeshBuilder()
   const ranges = {} as Record<string, { first: number; count: number }>
   const part = <N extends string>(name: N, build: () => void) => {
@@ -341,23 +342,32 @@ export function buildMeshes() {
       const a = f * 2.399, lift = 1 - (f / FRONDS) * 1.75
       const d: V3 = [Math.cos(a), 0, Math.sin(a)]
       const L = 3.1 + 0.5 * Math.sin(f * 5.1)
+      const N = small ? 26 : 46
       const rib = bezier(top, add(top, add(mul(d, L * 0.35), [0, 0.55 + lift * 0.75, 0])),
-        add(top, add(mul(d, L * 0.8), [0, 0.2 + lift * 0.7, 0])), add(top, add(mul(d, L), [0, -1.25 + lift * 0.9, 0])), 30)
+        add(top, add(mul(d, L * 0.8), [0, 0.2 + lift * 0.7, 0])), add(top, add(mul(d, L), [0, -1.25 + lift * 0.9, 0])), N)
       m.tube(rib, (t) => 0.024 * (1 - t) + 0.004, [0.36, 0.38, 0.12], MAT.leaf, 4)
-      for (let i = 2; i < 30; i++) {
-        const t = i / 30
+      // The lowest fronds are the oldest: drier, and limp.
+      const old = clamp((f / FRONDS - 0.62) / 0.38)
+      for (let i = 3; i < N; i++) {
+        const t = i / N
         const dir = norm(sub(rib[i + 1], rib[i - 1]))
         const out = norm(cross(dir, [0, 1, 0]))
-        const reach = 0.78 * Math.sin(Math.PI * (0.12 + t * 0.8)) + 0.08
         for (const s of [-1, 1]) {
-          const base = rib[i]
-          const lead = add(mul(out, s * 0.86), mul(dir, 0.5))
-          const mid = add(base, add(mul(lead, reach * 0.55), [0, 0.02, 0]))
-          const tip = add(base, add(mul(lead, reach), [0, -0.3 * reach - 0.1, 0]))
-          const w = mul(dir, 0.034)
-          const green: V3 = mix3([0.13, 0.25, 0.045], [0.27, 0.35, 0.08], t * 0.6 + (f % 3) * 0.15)
-          m.quad(sub(base, mul(w, 0.5)), add(base, mul(w, 0.5)), add(mid, w), sub(mid, w), green, MAT.leaf)
-          m.quad(sub(mid, w), add(mid, w), add(tip, mul(w, 0.1)), sub(tip, mul(w, 0.1)), green, MAT.leaf)
+          const odd = (k: number) => { const v = Math.sin(f * 37.7 + i * 12.99 + s * 4.1 + k * 78.2) * 43758.5; return v - Math.floor(v) }
+          const reach = (0.95 * Math.sin(Math.PI * (0.14 + t * 0.74)) + 0.06) * (0.82 + 0.3 * odd(1))
+          // Leaflets sweep toward the tip of the frond, more so near its end.
+          const lead = norm(add(mul(out, s), mul(dir, 0.35 + 1.1 * t * t + 0.25 * odd(2))))
+          const sag = reach * (0.28 + 0.4 * odd(3) + 0.5 * old)
+          const at = (k: number): V3 => add(rib[i], add(mul(lead, reach * k * (1 - 0.18 * k * k)), [0, 0.1 * k * reach - sag * k * k, 0]))
+          const wide = small ? 0.034 : 0.023
+          const w = add(mul(dir, wide), [0, wide * (odd(4) - 0.3) * 0.9, 0])
+          const fresh = mix3([0.1, 0.22, 0.035], [0.24, 0.34, 0.07], clamp(t * 0.5 + odd(5) * 0.45))
+          const color = mix3(fresh, [0.38, 0.28, 0.11], clamp(old * (0.5 + 0.6 * odd(6))))
+          const cuts: [number, number][] = small ? [[0, 0.5], [0.5, 1], [1, 0.08]] : [[0, 0.4], [0.35, 1], [0.7, 0.75], [1, 0.05]]
+          for (let c = 1; c < cuts.length; c++) {
+            const [k0, w0] = cuts[c - 1], [k1, w1] = cuts[c], p = at(k0), q = at(k1)
+            m.quad(sub(p, mul(w, w0)), add(p, mul(w, w0)), add(q, mul(w, w1)), sub(q, mul(w, w1)), color, MAT.leaf)
+          }
         }
       }
     }

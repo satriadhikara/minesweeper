@@ -62,7 +62,7 @@ export function openWebGL(canvas: HTMLCanvasElement, consts: Record<'LITE' | 'SH
   }
   const most = Math.min(...[gl.RGBA8, gl.RGBA16F, gl.DEPTH_COMPONENT32F].map((f) => Math.max(0, ...(gl.getInternalformatParameter(gl.RENDERBUFFER, f, gl.SAMPLES) ?? []))))
   const compares: Partial<Record<GPUCompareFunction, number>> = { less: gl.LESS, greater: gl.GREATER, 'greater-equal': gl.GEQUAL }
-  const factors: Partial<Record<GPUBlendFactor, number>> = { zero: gl.ZERO, one: gl.ONE, 'one-minus-src-alpha': gl.ONE_MINUS_SRC_ALPHA }
+  const factors: Partial<Record<GPUBlendFactor, number>> = { zero: gl.ZERO, one: gl.ONE, 'one-minus-src-alpha': gl.ONE_MINUS_SRC_ALPHA, constant: gl.CONSTANT_COLOR, 'one-minus-constant': gl.ONE_MINUS_CONSTANT_COLOR }
 
   // ---- Textures and buffers
   let ids = 0
@@ -240,7 +240,7 @@ export function openWebGL(canvas: HTMLCanvasElement, consts: Record<'LITE' | 'SH
     colors.forEach((c, i) => {
       if (c.loadOp === 'clear') gl.clearBufferfv(gl.COLOR, i, (c.clearValue as number[] | undefined) ?? [0, 0, 0, 0])
     })
-    if (depth) gl.clearBufferfv(gl.DEPTH, 0, [depth.depthClearValue ?? 0])
+    if (depth?.depthLoadOp === 'clear') gl.clearBufferfv(gl.DEPTH, 0, [depth.depthClearValue ?? 0])
 
     let pipe: Pipe, dirty = true, index: Buf
     const groups: Group[] = [], vertices: Buf[] = []
@@ -314,6 +314,9 @@ export function openWebGL(canvas: HTMLCanvasElement, consts: Record<'LITE' | 'SH
       setViewport(x: number, y: number, vw: number, vh: number, near: number, far: number) {
         gl.viewport(x, y, vw, vh)
         gl.depthRange(near, far)
+      },
+      setBlendConstant([r, g, b, a]: [number, number, number, number]) {
+        gl.blendColor(r, g, b, a)
       },
       setScissorRect(x: number, y: number, sw: number, sh: number) {
         gl.enable(gl.SCISSOR_TEST)

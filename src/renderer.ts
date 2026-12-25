@@ -95,6 +95,7 @@ export class Renderer {
 
   private frame = new Float32Array(144)
   private frames = 0
+  private lastWall = -1
   private prevViewProj?: M4
   private targets?: ReturnType<Renderer['makeTargets']>
   private chunkData: Float32Array<ArrayBuffer>
@@ -156,27 +157,32 @@ export class Renderer {
         usage: GPUTextureUsage.RENDER_ATTACHMENT | (sampleCount > 1 ? 0 : GPUTextureUsage.TEXTURE_BINDING),
       })
     const msaa = tex(w, h, HDR, SAMPLES)
-    const depth = tex(w, h, 'depth32float', SAMPLES)
+    const depth = d.createTexture({ size: [w, h], format: 'depth32float', sampleCount: SAMPLES, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     const hdr = tex(w, h, HDR)
     const rays = tex(w >> 2, h >> 2, HDR)
+    // Phones go without ambient occlusion.
+    const ao = this.g.small ? [] : [0, 1].map(() => tex(w >> 1, h >> 1, HDR))
     const bloom = Array.from({ length: BLOOM_LEVELS }, (_, i) => tex(w >> (i + 1), h >> (i + 1), HDR))
     const v = (t: GPUTexture) => t.createView()
-    const post = (src: GPUTexture, mode = 0, a = this.g.black, b = this.g.black) => {
+    const post = (src: GPUTexture, mode = 0, a = this.g.black, b = this.g.black, c = this.g.black, e = this.g.black) => {
       const u = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       d.queue.writeBuffer(u, 0, new Float32Array([1 / src.width, 1 / src.height, mode, 0]))
       return d.createBindGroup({
         layout: this.g.postLayout,
         entries: [v(src), v(a), v(b)].map((resource, binding) => ({ binding, resource: resource as GPUBindingResource }))
-          .concat([{ binding: 3, resource: { buffer: u } }]),
+          .concat([{ binding: 3, resource: { buffer: u } }, { binding: 4, resource: v(c) }, { binding: 5, resource: v(e) }]),
       })
     }
     return {
-      w, h, all: [msaa, depth, hdr, rays, ...bloom],
+      w, h, all: [msaa, depth, hdr, rays, ...ao, ...bloom],
       msaa: v(msaa), depth: v(depth), hdr: v(hdr), rays: v(rays), bloom: bloom.map(v),
       down: bloom.map((_, i) => post(i ? bloom[i - 1] : hdr, i ? 0 : 1)),
       up: bloom.slice(1).map((b) => post(b)),
+      depthGroup: d.createBindGroup({ layout: this.g.depthLayout, entries: [this.g.webgl ? { binding: 1, resource: v(hdr) } : { binding: 0, resource: v(depth) }] }),
       raysGroup: post(hdr),
-      final: post(hdr, 0, bloom[0], rays),
+      ao: ao.map(v), aoGroups: ao.map((_, i) => post(i ? ao[0] : hdr)),
+      final: post(hdr, 0, bloom[0], rays, ao[1], this.g.exposureTex),
+      exposure: post(hdr),
     }
   }
 
@@ -327,9 +333,12 @@ export class Renderer {
       sp.end()
     }
 
-    const mp = enc.beginRenderPass({
-      colorAttachments: [{ view: t.msaa, resolveTarget: t.hdr, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, TREE_DEPTH] }],
-      depthStencilAttachment: { view: t.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+    // Soft smoke reads the depth of the scene, so it needs a pass of its own. Splitting
+    // the frame is slow on phones, which keep hard edges.
+    const split = far.length > 0 && !g.small
+    let mp = enc.beginRenderPass({
+      colorAttachments: [{ view: t.msaa, resolveTarget: split && !g.webgl ? undefined : t.hdr, loadOp: 'clear', storeOp: split ? 'store' : 'discard', clearValue: [0, 0, 0, TREE_DEPTH] }],
+      depthStencilAttachment: { view: t.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: split ? 'store' : 'discard' },
     })
     mp.setBindGroup(0, g.group0)
     mp.setPipeline(g.pipes.mesh)
@@ -360,8 +369,18 @@ export class Renderer {
     bursts.forEach((b, i) => {
       if (b.kind < 2 && view.time >= b.time && view.time < b.time + b.life + 0.2) mp.draw(6, b.count, 0, i * 4096)
     })
+    if (split) {
+      mp.end()
+      mp = enc.beginRenderPass({
+        colorAttachments: [{ view: t.msaa, resolveTarget: t.hdr, loadOp: 'load', storeOp: 'discard' }],
+        depthStencilAttachment: { view: t.depth, depthReadOnly: true },
+      })
+      mp.setBindGroup(0, g.group0)
+      mp.setBindGroup(1, g.particleGroup)
+      mp.setBindGroup(2, t.depthGroup)
+    }
     if (far.length) {
-      mp.setPipeline(g.pipes.puffs)
+      mp.setPipeline(split ? g.pipes.softPuffs : g.pipes.puffs)
       mp.draw(6, far.length)
     }
     mp.setPipeline(g.pipes.glow)
@@ -381,6 +400,17 @@ export class Renderer {
     t.down.forEach((grp, i) => screen(t.bloom[i], g.pipes.down, grp))
     for (let i = BLOOM_LEVELS - 2; i >= 0; i--) screen(t.bloom[i], g.pipes.up, t.up[i], 'load')
     screen(t.rays, g.pipes.rays, t.raysGroup)
+    t.aoGroups.forEach((grp, i) => screen(t.ao[i], i ? g.pipes.soften : g.pipes.occlusion, grp))
+    // The eye takes about a second to get used to a new brightness.
+    const open = this.lastWall < 0 ? 1 : 1 - Math.exp(-Math.max(0, view.wall - this.lastWall) * 1.8)
+    this.lastWall = view.wall
+    const ep = enc.beginRenderPass({ colorAttachments: [{ view: g.exposureTex.createView(), loadOp: 'load', storeOp: 'store' }] })
+    ep.setPipeline(g.pipes.exposure)
+    ep.setBlendConstant([open, open, open, open])
+    ep.setBindGroup(0, g.group0)
+    ep.setBindGroup(1, t.exposure)
+    ep.draw(3)
+    ep.end()
     screen(this.context.getCurrentTexture().createView(), g.pipes.final, t.final)
     d.queue.submit([enc.finish()])
   }
@@ -397,7 +427,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   }
   const storage = (size: number) => device.createBuffer({ size, usage: U.STORAGE | U.COPY_DST })
 
-  const mesh = buildMeshes()
+  const mesh = buildMeshes(small)
   progress(0.25)
   await breathe()
   const terrain = buildTerrain(small)
@@ -437,6 +467,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const shadowTex = device.createTexture({ size: [SHADOW, SHADOW], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const noShadow = device.createTexture({ size: [1, 1], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const black = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING })
+  const exposureTex = device.createTexture({ size: [1, 1], format: HDR, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC })
   const SKY_W = small || webgl ? 4096 : 6144, SKY_H = SKY_W / 4, SKY_MIPS = 9
   const RT = T.TEXTURE_BINDING | T.RENDER_ATTACHMENT
   const skyTex = device.createTexture({ size: [SKY_W, SKY_H], mipLevelCount: SKY_MIPS, format: HDR, usage: RT })
@@ -501,7 +532,8 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const volumeLayout = device.createBindGroupLayout({ entries: [{ binding: 3, visibility: CS, storageTexture: { format: 'rgba8unorm', viewDimension: '3d' } }] })
   const plantLayout = device.createBindGroupLayout({ entries: [1, 2].map((binding) => ({ binding, visibility: CS, buffer: { type: 'storage' } })) })
   const treeLayout = device.createBindGroupLayout({ entries: [ro(0), tx(1), tx(2)] })
-  const postLayout = device.createBindGroupLayout({ entries: [tx(0), tx(1), tx(2), { binding: 3, visibility: VF, buffer: {} }] })
+  const postLayout = device.createBindGroupLayout({ entries: [tx(0), tx(1), tx(2), { binding: 3, visibility: VF, buffer: {} }, tx(4), tx(5)] })
+  const depthLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', multisampled: true } }] })
 
   const mod = (label: string, src: string) => device.createShaderModule({ label, code: `const LITE = ${consts.LITE};\nconst SHADOW_SIZE = ${consts.SHADOW_SIZE};\n${commonSrc}${src}` })
   const modules = {
@@ -560,9 +592,15 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
     bits: scene({ module: modules.particles, vs: 'bitVS', fs: 'bitFS', layout: lay(particleLayout) }),
     glow: scene({ module: modules.particles, vs: 'bitVS', fs: 'bitFS', layout: lay(particleLayout), blend: addTo, write: false }),
     puffs: scene({ module: modules.particles, vs: 'puffVS', fs: 'puffFS', layout: lay(particleLayout), blend: over, write: false }),
+    softPuffs: scene({ module: modules.particles, vs: 'puffVS', fs: webgl ? 'softPuffGL' : 'softPuffFS', layout: lay(particleLayout, depthLayout), blend: over, write: false }),
     down: screen(modules.post, 'down', post),
     up: screen(modules.post, 'up', post, HDR, addTo),
     rays: screen(modules.post, 'rays', post),
+    exposure: screen(modules.post, 'exposure', post, HDR, {
+      color: { srcFactor: 'constant', dstFactor: 'one-minus-constant' }, alpha: { srcFactor: 'constant', dstFactor: 'one-minus-constant' },
+    }),
+    occlusion: screen(modules.post, 'occlusion', post),
+    soften: screen(modules.post, 'soften', post),
     final: screen(modules.post, 'final_', post, format),
     bake: screen(modules.bake, 'bake', lay(cloudLayout)),
     air: screen(modules.bake, 'air', lay()),
@@ -638,7 +676,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
     for (let m = 1; m < tex.mipLevelCount; m++) {
       const u = upload(new Float32Array([1 / (tex.width >> (m - 1)), 1 / (tex.height >> (m - 1)), 0, 0]), U.UNIFORM)
       const none = black.createView()
-      draw(tex, pipe, [bare, one(postLayout, tex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 }), none, none, { buffer: u })], m)
+      draw(tex, pipe, [bare, one(postLayout, tex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 }), none, none, { buffer: u }, none, none)], m)
     }
   }
 
@@ -708,7 +746,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
 
   const baked = { sky: skyTex, height: heightTex, relief: reliefTex, air: airTex }
   return {
-    pipes, ranges: mesh.ranges, sunViewProj, postLayout, black,
+    webgl: !!webgl, pipes, ranges: mesh.ranges, sunViewProj, postLayout, depthLayout, black, exposureTex,
     frameBuf, plotBuf, chunkBuf, instBuf, clothBuf, eventBuf, puffBuf,
     meshVB, meshIB, terrainVB, terrainIB, middle: terrain.middle, slices: terrain.slices, small,
     shadowView: shadowTex.createView(),

@@ -111,10 +111,11 @@ fn place(v: MeshIn, id: u32) -> Placed {
       let chip = smoothstep(0.72, 0.8, grit.r * 0.6 + fineG.b * 0.42) ;
       let edge = max(abs(in.uv.x - 0.5), abs(in.uv.y - 0.5));
       let grime = smoothstep(0.3, 0.5, edge) * grit.g * 0.35;
-      alb = mix(alb, ink.rgb, ink.a);
+      // The ink is stored as it looks on a screen; light needs it linear.
+      alb = mix(alb, pow(ink.rgb, vec3f(2.2)) * 1.4, ink.a);
       let wear = max(chip, smoothstep(0.445, 0.47, edge + (fineG.r - 0.5) * 0.02) * 0.65);
       alb = mix(alb * (1.0 - grime), vec3f(0.2, 0.1, 0.055), wear * 0.85);
-      gloss = 90.0; alb *= 0.5; spec = 0.03 * (1.0 - wear); lift = 0.85;
+      gloss = 90.0; alb *= 0.38; spec = 0.03 * (1.0 - wear); lift = 1.1;
     }
     case 5u: {
       alb *= 0.82 + 0.36 * grit.r;
@@ -136,6 +137,8 @@ fn place(v: MeshIn, id: u32) -> Placed {
   let L = F.sun.xyz;
   let nl = dot(n, L);
   if (through == 0.0) { sh *= smoothstep(0.0, 0.2, nl); }
+  // Signs glow a little to stay readable, but only in the shade.
+  if (in.mat == 4u) { lift *= 1.0 - 0.8 * sh * sat(nl * 1.5); }
   var c = alb * (1.0 - metal * 0.75) * (SUN * sh * (sat(nl) + through * sat(-nl) * 0.8) + ambient(n) * 1.1 + lift);
   let H = normalize(L + V);
   let fr = pow(1.0 - sat(dot(n, V)), 5.0);

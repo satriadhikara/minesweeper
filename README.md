@@ -60,7 +60,7 @@ Hit a bomb and all ten go off:
 
 ## Features
 
-- **Raw WebGPU Renderer** — Custom WGSL pipelines with HDR rendering, 4× MSAA, shadow mapping, bloom, light shafts, motion blur, shockwave distortion, and ACES tonemapping.
+- **Raw WebGPU Renderer** — Custom WGSL pipelines with HDR rendering, 4× MSAA, shadow mapping, adaptive exposure, bloom, light shafts, motion blur, shockwave distortion, and ACES tonemapping. Desktops add ambient occlusion and soft smoke.
 - **WebGL 2 Fallback** — Browsers without WebGPU get the same scene from the same renderer and shaders, loaded only when needed.
 - **Load-Time World Baking** — Eroded mountains and islands, atmospheric scattering with raymarched volumetric clouds, and 16 procedural tree portraits grown leaf-by-leaf into a texture atlas.
 - **Interactive Grass & Physics** — Instanced grass blades that part around the player, fall in cutting waves, and char around blast craters; Verlet cloth flags, ballistic flag throws, springy poles, and blast-torn number signs.
@@ -196,7 +196,7 @@ minesweeper/
 │       ├── grass.wgsl         # Instanced grass blades, wind, player parting, cutting waves
 │       ├── mesh.wgsl          # Scythe, gloves, cloth flags, stencil signs, and props
 │       ├── particles.wgsl     # Closed-form debris bursts and smoke puffs
-│       ├── post.wgsl          # Bloom, light shafts, motion blur, shockwave, ACES tonemapping
+│       ├── post.wgsl          # Ambient occlusion, exposure, bloom, light shafts, motion blur, shockwave, ACES tonemapping
 │       └── webgl.json         # Generated GLSL for the WebGL fallback
 ├── bunfig.toml                # Formatter settings
 ├── cloudflare.config.ts       # Cloudflare Workers deployment config
@@ -215,6 +215,8 @@ The project deploys as a static site to Cloudflare Workers via `cloudflare.confi
 ```sh
 bun run deploy
 ```
+
+Pushes to `main` also deploy by themselves through [GitHub Actions](.github/workflows/deploy.yml), after lint, tests and the build pass. This needs two repository secrets: `CLOUDFLARE_API_TOKEN` (made from the **Edit Cloudflare Workers** template) and `CLOUDFLARE_ACCOUNT_ID`.
 
 Asset paths are relative, so you can also run `bun run build` and host the `dist` folder on any static file host.
 

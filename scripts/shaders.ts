@@ -10,8 +10,8 @@ import { shaderHash, shaderSources } from './shader-sources'
 const naga = process.env.NAGA ?? 'naga'
 /** Texels in a row of a texture that stands in for a storage buffer. Matches webgl.ts. */
 const ROW = 1024
-/** WebGL has no compute shaders and no sample masks. These have a twin that ends in GL. */
-const SKIP = ['volume', 'plant', 'treeFS']
+/** WebGL has no compute shaders and no sample masks, and cannot read multisampled depth. These have a twin that ends in GL. */
+const SKIP = ['volume', 'plant', 'treeFS', 'softPuffFS']
 
 const sources = await shaderSources()
 const { common, ...modules } = sources

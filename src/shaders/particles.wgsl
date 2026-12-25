@@ -79,9 +79,9 @@ fn toss(p0: vec3f, v0: vec3f, g: f32, age: f32, ground: f32) -> vec4f {
     let d = (1.0 - exp(-drag * age)) / drag;
     let swirl = vec3f(sin(age * 3.0 + h.w * 20.0), 0.6, cos(age * 2.6 + h.x * 20.0)) * 0.3 * age;
     p = e.pos + v * d + swirl + vec3f(WIND.x, 0.0, WIND.y) * age * 0.9 - vec3f(0.0, 1.15 * age * age * 0.5, 0.0);
-    streak = v * exp(-drag * age) * 0.022;
+    streak = v * exp(-drag * age) * 0.011;
     let f = 1.0 - age / life;
-    size = vec2f(0.012 * (0.5 + g.w));
+    size = vec2f(0.0035 + 0.006 * g.w * g.w);
     o.glow = 26.0 * f * f * (0.6 + 0.4 * sin(age * 30.0 + h.x * 90.0));
     o.color = mix(vec3f(1.0, 0.2, 0.03), vec3f(1.0, 0.62, 0.22), f);
     if (p.y < 0.02) { p.y = 0.02; }
@@ -136,7 +136,9 @@ fn toss(p0: vec3f, v0: vec3f, g: f32, age: f32, ground: f32) -> vec4f {
   if (in.kind > 0.5 && in.kind < 1.5 && r > 0.1 + grain * 1.05) { discard; }
   var c = in.color;
   if (in.kind < 1.5) {
-    let n = normalize(in.normal);
+    // Clods are lumps, with a dark side and a rough face.
+    let rough = vec3f(grain - 0.5, in.color.r * 3.0 - grain, 0.5 - grain) * step(0.5, in.kind);
+    let n = normalize(normalize(in.normal) + rough * 1.2);
     let sh = shadow(in.world, vec3f(0.0), 2.0, 0.3);
     c = in.color * (0.7 + 0.6 * grain) * (SUN * sh * (sat(dot(n, F.sun.xyz)) * 0.8 + select(0.0, 0.45, in.kind < 0.5)) + ambient(n) + blastLight(in.world, n));
     c += vec3f(1.0, 0.3, 0.05) * in.glow;
@@ -172,14 +174,28 @@ struct PuffOut {
   o.pos = F.viewProj * vec4f(o.world, 1.0);
   return o;
 }
-@fragment fn puffFS(in: PuffOut) -> @location(0) vec4f {
+@group(2) @binding(0) var sceneT: texture_depth_multisampled_2d;
+@group(2) @binding(1) var sceneColorT: texture_2d<f32>;
+/// Smoke that thins out where it meets solid things, so their outlines never cut it.
+@fragment fn softPuffFS(in: PuffOut) -> @location(0) vec4f {
+  // Depth is stored as the near plane, 0.05, over the distance.
+  let behind = 0.05 / max(textureLoad(sceneT, vec2i(in.pos.xy), 0), 1e-6);
+  return smoke(in, sat((behind - in.pos.w) / (0.12 + 0.35 * puffs[in.id].size)));
+}
+/// WebGL cannot read multisampled depth, but the alpha of the scene holds the distance too.
+@fragment fn softPuffGL(in: PuffOut) -> @location(0) vec4f {
+  let behind = textureLoad(sceneColorT, vec2i(in.pos.xy), 0).a;
+  return smoke(in, sat((behind - in.pos.w) / (0.12 + 0.35 * puffs[in.id].size)));
+}
+@fragment fn puffFS(in: PuffOut) -> @location(0) vec4f { return smoke(in, 1.0); }
+fn smoke(in: PuffOut, fade: f32) -> vec4f {
   let q = puffs[in.id];
   let off = vec2f(q.seed * 0.37, q.seed * 0.71);
   let n1 = textureSample(noiseT, samp, in.uv * 0.16 + off);
   let n2 = textureSample(noiseT, samp, in.uv * 0.42 + off.yx + n1.rg * 0.12);
   let r = length(in.uv);
   let shape = (1.0 - r) * 1.7 + (n1.r - 0.5) * 1.15 + (n2.a - 0.35) * 0.55 - q.erode * 1.15;
-  var a = smoothstep(0.05, 0.75, shape) * smoothstep(1.0, 0.72, r) * q.alpha;
+  var a = smoothstep(0.05, 0.75, shape) * smoothstep(1.0, 0.72, r) * q.alpha * fade;
   a *= smoothstep(-0.15, 0.6, in.world.y);
   a *= smoothstep(0.3, 2.2, distance(in.world, F.cam.xyz));
   if (a < 0.003) { discard; }
@@ -197,9 +213,10 @@ struct PuffOut {
   let wrap = sat(dot(n, L) * 0.6 + 0.4);
   let cavity = 0.55 + 0.75 * n2.r;
   var c = q.color * cavity * (SUN * in.light.w * (wrap * 0.62 + rim) + ambient(n) * 1.15 + in.light.rgb * 0.6);
-  // Fire burns in the thick folds first.
-  let heat = q.heat * sat(shape * 0.9 + n2.a * 0.6 - 0.15);
-  let fire = mix(vec3f(1.0, 0.13, 0.015), vec3f(1.0, 0.5, 0.13), sat(heat * 0.75)) * heat * heat * 8.5;
-  c = c * (1.0 - sat(heat)) + fire;
+  // Fire shows through the folds, and soot closes over it as it cools.
+  let fold = n2.a * 0.75 + n1.a * 0.45 + (n2.r - 0.5) * 0.5;
+  let heat = q.heat * sat(shape * 0.8 + 0.25) * smoothstep(0.75 - q.heat * 0.6, 1.15 - q.heat * 0.45, fold + 0.25);
+  let fire = vec3f(1.0, 0.055 + 0.3 * sat(heat * 0.8), 0.004 + 0.09 * sat(heat - 0.5)) * heat * heat * 15.0;
+  c = c * mix(1.0, 0.25, sat(q.heat)) * (1.0 - 0.8 * sat(heat)) + fire;
   return vec4f(fog(c, in.world) * a, a);
 }
