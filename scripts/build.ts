@@ -26,6 +26,8 @@ const { outputs } = await Bun.build({
   entrypoints: [resolve(import.meta.dir, '../index.html')],
   outdir,
   minify: true,
+  // Keeps the WebGL fallback out of the way of browsers that do not need it.
+  splitting: true,
   define: { 'process.env.NODE_ENV': '"production"' },
   plugins: [fontFiles],
 })

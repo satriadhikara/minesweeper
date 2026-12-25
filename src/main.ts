@@ -100,11 +100,11 @@ async function boot() {
     // There is no game to turn the phone for, so keep the message upright.
     upright.removeEventListener('change', arrange)
     document.body.classList.remove('turned')
-    const missing = e instanceof Error && e.message === 'no-webgpu'
+    const missing = e instanceof Error && e.message === 'no-graphics'
     return stop('Minesweeper', missing
       ? touch
-        ? 'This browser cannot run WebGPU. Try Safari on iOS 26 or later, or a current Chrome on Android.'
-        : 'This browser cannot run WebGPU. Try a current version of Chrome, Edge or Safari.'
+        ? 'This browser has neither WebGPU nor WebGL 2. Try Safari on iOS 26 or later, or a current Chrome on Android.'
+        : 'This browser has neither WebGPU nor WebGL 2. Try a current version of Chrome, Edge or Safari.'
       : 'The graphics failed to start. Reload the page to try again.')
   }
   load.hidden = true

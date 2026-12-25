@@ -175,10 +175,16 @@ struct PuffOut {
   return o;
 }
 @group(2) @binding(0) var sceneT: texture_depth_multisampled_2d;
+@group(2) @binding(1) var sceneColorT: texture_2d<f32>;
 /// Smoke that thins out where it meets solid things, so their outlines never cut it.
 @fragment fn softPuffFS(in: PuffOut) -> @location(0) vec4f {
   // Depth is stored as the near plane, 0.05, over the distance.
   let behind = 0.05 / max(textureLoad(sceneT, vec2i(in.pos.xy), 0), 1e-6);
+  return smoke(in, sat((behind - in.pos.w) / (0.12 + 0.35 * puffs[in.id].size)));
+}
+/// WebGL cannot read multisampled depth, but the alpha of the scene holds the distance too.
+@fragment fn softPuffGL(in: PuffOut) -> @location(0) vec4f {
+  let behind = textureLoad(sceneColorT, vec2i(in.pos.xy), 0).a;
   return smoke(in, sat((behind - in.pos.w) / (0.12 + 0.35 * puffs[in.id].size)));
 }
 @fragment fn puffFS(in: PuffOut) -> @location(0) vec4f { return smoke(in, 1.0); }

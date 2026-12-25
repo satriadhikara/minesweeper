@@ -11,6 +11,7 @@ import { CELLS, COLS } from './board'
 import { cameraWorld, clamp, lightMatrix, mmul, norm, perspective, rigidInverse, widen, type M4, type V3 } from './math'
 import { buildMeshes, MESH_STRIDE } from './mesh'
 import { CLOTH_POINTS } from './physics'
+import type { WebGL } from './webgl'
 import { buildNoise, buildTerrain, NOISE_SIZE, terrainHeight } from './terrain'
 
 export const PLOT = 2.2
@@ -32,6 +33,8 @@ const TREE_GRID = 480
 const TREE_KINDS = 16
 const TREE_LEAVES = 9000
 const MAX_TREES = 200000
+/** Alpha holds the distance. WebGL cannot write it for trees, so they keep this one. */
+const TREE_DEPTH = 1500
 
 export interface Camera { pos: V3; yaw: number; pitch: number; roll: number; fov: number }
 export interface Instance {
@@ -82,6 +85,8 @@ export const PHONE_QUALITY: typeof QUALITY = {
   high: { pixels: 1.8e6, density: 0.7 },
 }
 
+const shaderConsts = (small: boolean) => ({ LITE: `${small}`, SHADOW_SIZE: small ? '1024.0' : '2048.0' })
+
 export class Renderer {
   quality: Quality = QUALITY.high
   /** Drops below 1 when the GPU cannot keep up. */
@@ -123,10 +128,16 @@ export class Renderer {
 
   /** `small` is for phones: lighter bakes in shorter steps, coarser land and cheaper effects. */
   static async create(canvas: HTMLCanvasElement, small: boolean, progress: (t: number) => void) {
-    if (!navigator.gpu) throw new Error('no-webgpu')
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
-    if (!adapter) throw new Error('no-webgpu')
-    const device = await adapter.requestDevice()
+    // Add ?webgl to the address to try the fallback in a browser that has WebGPU.
+    const forced = new URLSearchParams(location.search).has('webgl')
+    const adapter = forced ? null : await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null)
+    const device = await adapter?.requestDevice().catch(() => null)
+    if (!device) {
+      const { openWebGL } = await import('./webgl')
+      const webgl = openWebGL(canvas, shaderConsts(small))
+      if (!webgl) throw new Error('no-graphics')
+      return new Renderer(canvas, webgl.device, webgl.context, await buildResources(webgl.device, webgl.format, small, progress, webgl))
+    }
     device.addEventListener('uncapturederror', (e) => console.error('WebGPU:', e.error.message))
     const context = canvas.getContext('webgpu')!
     const format = navigator.gpu.getPreferredCanvasFormat()
@@ -167,7 +178,7 @@ export class Renderer {
       msaa: v(msaa), depth: v(depth), hdr: v(hdr), rays: v(rays), bloom: bloom.map(v),
       down: bloom.map((_, i) => post(i ? bloom[i - 1] : hdr, i ? 0 : 1)),
       up: bloom.slice(1).map((b) => post(b)),
-      depthGroup: d.createBindGroup({ layout: this.g.depthLayout, entries: [{ binding: 0, resource: v(depth) }] }),
+      depthGroup: d.createBindGroup({ layout: this.g.depthLayout, entries: [this.g.webgl ? { binding: 1, resource: v(hdr) } : { binding: 0, resource: v(depth) }] }),
       raysGroup: post(hdr),
       ao: ao.map(v), aoGroups: ao.map((_, i) => post(i ? ao[0] : hdr)),
       final: post(hdr, 0, bloom[0], rays, ao[1], this.g.exposureTex),
@@ -326,7 +337,7 @@ export class Renderer {
     // the frame is slow on phones, which keep hard edges.
     const split = far.length > 0 && !g.small
     let mp = enc.beginRenderPass({
-      colorAttachments: [{ view: t.msaa, resolveTarget: split ? undefined : t.hdr, loadOp: 'clear', storeOp: split ? 'store' : 'discard', clearValue: [0, 0, 0, 0] }],
+      colorAttachments: [{ view: t.msaa, resolveTarget: split && !g.webgl ? undefined : t.hdr, loadOp: 'clear', storeOp: split ? 'store' : 'discard', clearValue: [0, 0, 0, TREE_DEPTH] }],
       depthStencilAttachment: { view: t.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: split ? 'store' : 'discard' },
     })
     mp.setBindGroup(0, g.group0)
@@ -406,7 +417,7 @@ export class Renderer {
 
 }
 
-async function buildResources(device: GPUDevice, format: GPUTextureFormat, small: boolean, progress: (t: number) => void) {
+async function buildResources(device: GPUDevice, format: GPUTextureFormat, small: boolean, progress: (t: number) => void, webgl?: WebGL) {
   const U = GPUBufferUsage, T = GPUTextureUsage
   const breathe = () => new Promise((r) => setTimeout(r))
   const upload = (data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, usage: number) => {
@@ -451,12 +462,13 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   }
 
   const digitTex = await buildDigits(device)
-  const SHADOW = small ? 1024 : 2048
+  const consts = shaderConsts(small)
+  const SHADOW = Number(consts.SHADOW_SIZE)
   const shadowTex = device.createTexture({ size: [SHADOW, SHADOW], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const noShadow = device.createTexture({ size: [1, 1], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING })
   const black = device.createTexture({ size: [1, 1], format: HDR, usage: T.TEXTURE_BINDING })
   const exposureTex = device.createTexture({ size: [1, 1], format: HDR, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC })
-  const SKY_W = small ? 4096 : 6144, SKY_H = SKY_W / 4, SKY_MIPS = 9
+  const SKY_W = small || webgl ? 4096 : 6144, SKY_H = SKY_W / 4, SKY_MIPS = 9
   const RT = T.TEXTURE_BINDING | T.RENDER_ATTACHMENT
   const skyTex = device.createTexture({ size: [SKY_W, SKY_H], mipLevelCount: SKY_MIPS, format: HDR, usage: RT })
   const airTex = device.createTexture({ size: [512, 128], format: HDR, usage: RT })
@@ -465,7 +477,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const cloudTex = device.createTexture({ size: [128, 128, 128], dimension: '3d', format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.STORAGE_BINDING })
   const TREE_PX = 256, TREE_MIPS = 6
   const treeTex = [0, 1].map(() => device.createTexture({ size: [TREE_PX * TREE_KINDS, TREE_PX], mipLevelCount: TREE_MIPS, format: 'rgba8unorm', usage: RT }))
-  const treeBuf = device.createBuffer({ size: MAX_TREES * 32, usage: U.STORAGE })
+  const treeBuf = device.createBuffer({ size: MAX_TREES * 32, usage: U.STORAGE | U.COPY_DST })
   const treeCount = device.createBuffer({ size: 16, usage: U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC })
   device.queue.writeBuffer(treeCount, 0, new Uint32Array([4, 0, 0, 0]))
 
@@ -523,8 +535,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const postLayout = device.createBindGroupLayout({ entries: [tx(0), tx(1), tx(2), { binding: 3, visibility: VF, buffer: {} }, tx(4), tx(5)] })
   const depthLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', multisampled: true } }] })
 
-  const consts = `const LITE = ${small};\nconst SHADOW_SIZE = ${SHADOW}.0;\n`
-  const mod = (label: string, src: string) => device.createShaderModule({ label, code: consts + commonSrc + src })
+  const mod = (label: string, src: string) => device.createShaderModule({ label, code: `const LITE = ${consts.LITE};\nconst SHADOW_SIZE = ${consts.SHADOW_SIZE};\n${commonSrc}${src}` })
   const modules = {
     bake: mod('skybake', bakeSrc), land: mod('land', landSrc), trees: mod('trees', treesSrc), world: mod('world', worldSrc), grass: mod('grass', grassSrc),
     mesh: mod('mesh', meshSrc), particles: mod('particles', particleSrc), post: mod('post', postSrc),
@@ -548,7 +559,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   }
   const scene = (o: {
     module: GPUShaderModule; vs: string; fs?: string; layout: GPUPipelineLayout; buffers?: GPUVertexBufferLayout[]
-    topology?: GPUPrimitiveTopology; blend?: GPUBlendState; write?: boolean; compare?: GPUCompareFunction
+    topology?: GPUPrimitiveTopology; blend?: GPUBlendState; write?: boolean; compare?: GPUCompareFunction; coverage?: boolean
   }) =>
     device.createRenderPipelineAsync({
       label: o.vs,
@@ -559,12 +570,12 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
       depthStencil: o.fs
         ? { format: 'depth32float', depthWriteEnabled: o.write ?? true, depthCompare: o.compare ?? 'greater' }
         : { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
-      multisample: { count: o.fs ? SAMPLES : 1 },
+      multisample: { count: o.fs ? SAMPLES : 1, alphaToCoverageEnabled: o.coverage },
     })
-  const screen = (module: GPUShaderModule, fs: string, layout: GPUPipelineLayout, target: GPUTextureFormat = HDR, blend?: GPUBlendState) =>
+  const screen = (module: GPUShaderModule, fs: string, layout: GPUPipelineLayout, target: GPUTextureFormat = HDR, blend?: GPUBlendState, count = 1) =>
     device.createRenderPipelineAsync({
       label: fs, layout, vertex: { module, entryPoint: 'fullscreen' },
-      fragment: { module, entryPoint: fs, targets: [{ format: target, blend }] },
+      fragment: { module, entryPoint: fs, targets: Array.from({ length: count }, () => ({ format: target, blend })) },
     })
 
   const meshAttrs = [attrs(MESH_STRIDE * 4, [3, 3, 4, 2])]
@@ -575,13 +586,13 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
     mesh: scene({ module: modules.mesh, vs: 'meshVS', fs: 'meshFS', layout: lay(meshLayout), buffers: meshAttrs }),
     meshShadow: scene({ module: modules.mesh, vs: 'meshShadowVS', layout: lay(meshLayout), buffers: meshAttrs }),
     terrain: scene({ module: modules.world, vs: 'terrainVS', fs: 'terrainFS', layout: lay(), buffers: [attrs(8, [2])] }),
-    trees: scene({ module: modules.trees, vs: 'treeVS', fs: 'treeFS', layout: lay(treeLayout), topology: 'triangle-strip' }),
+    trees: scene({ module: modules.trees, vs: 'treeVS', fs: webgl ? 'treeGL' : 'treeFS', layout: lay(treeLayout), topology: 'triangle-strip', coverage: !!webgl }),
     sea: scene({ module: modules.world, vs: 'seaVS', fs: 'seaFS', layout: lay() }),
     sky: scene({ module: modules.world, vs: 'fullscreen', fs: 'sky', layout: lay(), write: false, compare: 'greater-equal' }),
     bits: scene({ module: modules.particles, vs: 'bitVS', fs: 'bitFS', layout: lay(particleLayout) }),
     glow: scene({ module: modules.particles, vs: 'bitVS', fs: 'bitFS', layout: lay(particleLayout), blend: addTo, write: false }),
     puffs: scene({ module: modules.particles, vs: 'puffVS', fs: 'puffFS', layout: lay(particleLayout), blend: over, write: false }),
-    softPuffs: scene({ module: modules.particles, vs: 'puffVS', fs: 'softPuffFS', layout: lay(particleLayout, depthLayout), blend: over, write: false }),
+    softPuffs: scene({ module: modules.particles, vs: 'puffVS', fs: webgl ? 'softPuffGL' : 'softPuffFS', layout: lay(particleLayout, depthLayout), blend: over, write: false }),
     down: screen(modules.post, 'down', post),
     up: screen(modules.post, 'up', post, HDR, addTo),
     rays: screen(modules.post, 'rays', post),
@@ -611,7 +622,9 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
 
   const compute = (module: GPUShaderModule, entryPoint: string, layout: GPUBindGroupLayout) =>
     device.createComputePipelineAsync({ label: entryPoint, layout: lay(layout), compute: { module, entryPoint } })
-  const [volume, plant] = await Promise.all([compute(modules.bake, 'volume', volumeLayout), compute(modules.land, 'plant', plantLayout)])
+  // WebGL has no compute shaders. It draws the same results into textures instead.
+  const byCompute = webgl ? null : await Promise.all([compute(modules.bake, 'volume', volumeLayout), compute(modules.land, 'plant', plantLayout)])
+  const byDrawing = webgl && await Promise.all([screen(modules.bake, 'volumeGL', lay(cloudLayout), 'rgba8unorm'), screen(modules.land, 'plantGL', lay(), 'rgba32float', undefined, 2)])
 
   const one = (layout: GPUBindGroupLayout, ...r: GPUBindingResource[]) =>
     device.createBindGroup({ layout, entries: r.map((resource, binding) => ({ binding, resource })) })
@@ -619,9 +632,9 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const boot = new Float32Array(144)
   boot.set([...SUN_DIR, 0], 80)
   device.queue.writeBuffer(frameBuf, 0, boot)
-  const draw = (target: GPUTexture, pipe: GPURenderPipeline, groups: GPUBindGroup[], mip = 0) => {
+  const draw = (target: GPUTexture, pipe: GPURenderPipeline, groups: GPUBindGroup[], mip = 0, slice = 0) => {
     const enc = device.createCommandEncoder()
-    const p = enc.beginRenderPass({ colorAttachments: [{ view: target.createView({ baseMipLevel: mip, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store' }] })
+    const p = enc.beginRenderPass({ colorAttachments: [{ view: target.createView({ baseMipLevel: mip, mipLevelCount: 1, baseArrayLayer: slice }), loadOp: 'clear', storeOp: 'store' }] })
     p.setPipeline(pipe)
     groups.forEach((b, i) => p.setBindGroup(i, b))
     p.draw(3)
@@ -672,9 +685,34 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   const onTile = (rect: GPUBuffer) => one(tileLayout, { buffer: rect })
   await tiled(heightTex, pipes.heights, bare, onTile, 2, 2, 0.6, 0.65)
   await tiled(reliefTex, pipes.relief, makeGroup0({ height: heightTex }), onTile, small ? 8 : 4, small ? 8 : 4, 0.65, 0.72)
-  run(plant, [makeGroup0({ height: heightTex, relief: reliefTex }), device.createBindGroup({
-    layout: plantLayout, entries: [{ binding: 1, resource: { buffer: treeBuf } }, { binding: 2, resource: { buffer: treeCount } }],
-  })], TREE_GRID / 8, TREE_GRID / 8, 4)
+  const planting = makeGroup0({ height: heightTex, relief: reliefTex })
+  if (webgl && byDrawing) {
+    // A pixel for every place a tree could stand. Keep the ones where one does.
+    const cells = [0, 1].map(() => device.createTexture({ size: [TREE_GRID, TREE_GRID * 4], format: 'rgba32float', usage: RT }))
+    const enc = device.createCommandEncoder()
+    const p = enc.beginRenderPass({ colorAttachments: cells.map((t) => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })) })
+    p.setPipeline(byDrawing[1])
+    p.setBindGroup(0, planting)
+    p.draw(3)
+    p.end()
+    device.queue.submit([enc.finish()])
+    const [a, b] = cells.map((t) => webgl.read(t))
+    const trees = new Float32Array(MAX_TREES * 8)
+    let n = 0
+    for (let i = 0; i < a.length && n < MAX_TREES; i += 4) {
+      if (a[i + 3] <= 0) continue
+      trees.set(a.subarray(i, i + 4), n * 8)
+      trees.set(b.subarray(i, i + 4), n * 8 + 4)
+      n++
+    }
+    device.queue.writeBuffer(treeBuf, 0, trees)
+    device.queue.writeBuffer(treeCount, 0, new Uint32Array([4, n, 0, 0]))
+    cells.forEach((t) => t.destroy())
+  } else if (byCompute) {
+    run(byCompute[1], [planting, device.createBindGroup({
+      layout: plantLayout, entries: [{ binding: 1, resource: { buffer: treeBuf } }, { binding: 2, resource: { buffer: treeCount } }],
+    })], TREE_GRID / 8, TREE_GRID / 8, 4)
+  }
   {
     const size = [TREE_PX * TREE_KINDS, TREE_PX]
     const ms = treeTex.map(() => device.createTexture({ size, sampleCount: SAMPLES, format: 'rgba8unorm', usage: T.RENDER_ATTACHMENT }))
@@ -693,7 +731,14 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
   }
 
   // The sky.
-  run(volume, [bare, device.createBindGroup({ layout: volumeLayout, entries: [{ binding: 3, resource: cloudTex.createView() }] })], 32, 32, 32)
+  if (byDrawing) {
+    const slice = device.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST })
+    for (let z = 0; z < 128; z++) {
+      device.queue.writeBuffer(slice, 0, new Float32Array([z, 0, 0, 0]))
+      draw(cloudTex, byDrawing[0], [bare, onTile(slice)], 0, z)
+      if (z % 16 === 15) await device.queue.onSubmittedWorkDone()
+    }
+  } else if (byCompute) run(byCompute[0], [bare, device.createBindGroup({ layout: volumeLayout, entries: [{ binding: 3, resource: cloudTex.createView() }] })], 32, 32, 32)
   draw(airTex, pipes.air, [bare])
   await tiled(skyTex, pipes.bake, makeGroup0({ air: airTex }), (rect) => one(cloudLayout, { buffer: rect }, cloudTex.createView(), wrap), 8, small ? 8 : 4, 0.72, 1)
   mips(skyTex, pipes.down)
@@ -701,7 +746,7 @@ async function buildResources(device: GPUDevice, format: GPUTextureFormat, small
 
   const baked = { sky: skyTex, height: heightTex, relief: reliefTex, air: airTex }
   return {
-    pipes, ranges: mesh.ranges, sunViewProj, postLayout, depthLayout, black, exposureTex,
+    webgl: !!webgl, pipes, ranges: mesh.ranges, sunViewProj, postLayout, depthLayout, black, exposureTex,
     frameBuf, plotBuf, chunkBuf, instBuf, clothBuf, eventBuf, puffBuf,
     meshVB, meshIB, terrainVB, terrainIB, middle: terrain.middle, slices: terrain.slices, small,
     shadowView: shadowTex.createView(),
@@ -725,7 +770,9 @@ async function buildDigits(device: GPUDevice) {
   })
   for (let m = 0; m < MIPS; m++) {
     const s = S >> m
-    const c = new OffscreenCanvas(s * 8, s)
+    const c = document.createElement('canvas')
+    c.width = s * 8
+    c.height = s
     const x = c.getContext('2d')!
     x.scale(s / S, s / S)
     x.textAlign = 'center'

@@ -38,14 +38,17 @@ fn perlin(x: vec3f, period: i32) -> f32 {
   let b = mix(mix(corner(i + o.xxy, f - q.xxy, period), corner(i + o.yxy, f - q.yxy, period), u.x), mix(corner(i + o.xyy, f - q.xyy, period), corner(i + o.yyy, f - q.yyy, period), u.x), u.y);
   return mix(a, b, u.z);
 }
-@compute @workgroup_size(4, 4, 4) fn volume(@builtin(global_invocation_id) id: vec3u) {
+fn billows(id: vec3u) -> vec4f {
   let x = (vec3f(id) + 0.5) / 128.0;
   let broad = perlin(x, 4) * 0.55 + perlin(x, 8) * 0.3 + perlin(x, 16) * 0.15;
   let big = puffs(x, 5) * 0.6 + puffs(x, 11) * 0.28 + puffs(x, 23) * 0.12;
   let small = puffs(x, 9) * 0.55 + puffs(x, 19) * 0.3 + puffs(x, 37) * 0.15;
   let fine = perlin(x, 12) * 0.5 + perlin(x, 25) * 0.3 + perlin(x, 50) * 0.2;
-  textureStore(noiseOut, id, vec4f(sat(broad * 0.9 + 0.5), sat(big), sat(small), sat(fine * 0.9 + 0.5)));
+  return vec4f(sat(broad * 0.9 + 0.5), sat(big), sat(small), sat(fine * 0.9 + 0.5));
 }
+@compute @workgroup_size(4, 4, 4) fn volume(@builtin(global_invocation_id) id: vec3u) { textureStore(noiseOut, id, billows(id)); }
+/// The same for WebGL, which has no compute: one slice per draw, picked by B.rect.x.
+@fragment fn volumeGL(in: FullOut) -> @location(0) vec4f { return billows(vec3u(vec2u(in.pos.xy), u32(B.rect.x))); }
 
 // ---- Clear air: single scattering through a curved atmosphere, plus an estimate
 // of the light that scatters more than once.
