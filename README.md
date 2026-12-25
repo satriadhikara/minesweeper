@@ -4,7 +4,7 @@
   <h1>Minesweeper</h1>
 
   <p>
-    First-person Minesweeper in head-high grass, built from scratch with TypeScript and raw WebGPU.
+    First-person Minesweeper in head-high grass, built from scratch with TypeScript and raw WebGPU, with a WebGL 2 fallback.
   </p>
 
   <p>
@@ -61,6 +61,7 @@ Hit a bomb and all ten go off:
 ## Features
 
 - **Raw WebGPU Renderer** — Custom WGSL pipelines with HDR rendering, 4× MSAA, shadow mapping, bloom, light shafts, motion blur, shockwave distortion, and ACES tonemapping.
+- **WebGL 2 Fallback** — Browsers without WebGPU get the same scene from the same renderer and shaders, loaded only when needed.
 - **Load-Time World Baking** — Eroded mountains and islands, atmospheric scattering with raymarched volumetric clouds, and 16 procedural tree portraits grown leaf-by-leaf into a texture atlas.
 - **Interactive Grass & Physics** — Instanced grass blades that part around the player, fall in cutting waves, and char around blast craters; Verlet cloth flags, ballistic flag throws, springy poles, and blast-torn number signs.
 - **Procedural Web Audio** — Wind, footsteps, scythe swings, spreading grass cuts, flag planting, reverb-tailed explosions, and victory chords synthesized at runtime.
@@ -70,27 +71,30 @@ Hit a bomb and all ten go off:
 ## Tech Stack
 
 - **Language:** [TypeScript](https://www.typescriptlang.org/)
-- **Graphics:** [WebGPU](https://www.w3.org/TR/webgpu/) & WGSL shaders (zero engine dependencies)
+- **Graphics:** [WebGPU](https://www.w3.org/TR/webgpu/) & WGSL shaders (zero engine dependencies), translated to GLSL with [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) for WebGL 2
 - **Audio:** Web Audio API (fully synthesized)
 - **Tooling:** [Bun](https://bun.com/) for packages, dev server, bundling, type checking, linting, formatting, and tests
 - **Deployment:** [Cloudflare Workers](https://developers.cloudflare.com/workers/) (`cf`)
 
 ## Browser Support
 
-Minesweeper requires **WebGPU** (there is no WebGL fallback).
+Minesweeper uses **WebGPU** where it can:
 
-| Platform | Supported Browsers |
+| Platform | Browsers with WebGPU |
 | --- | --- |
 | Desktop | Current Chrome, Edge, or Safari with WebGPU enabled |
 | iOS | Safari on iOS 26 or later |
 | Android | Current Chrome with WebGPU support |
+
+Elsewhere it falls back to **WebGL 2** with the `EXT_color_buffer_float` extension. Add `?webgl` to the address to try the fallback in any browser.
 
 ## Getting Started
 
 ### Prerequisites
 
 - [Bun](https://bun.com/) 1.5 or later
-- A WebGPU-capable browser
+- A browser with WebGPU or WebGL 2
+- [naga](https://crates.io/crates/naga-cli), only to change shaders: `cargo install naga-cli`
 
 ### Installation
 
@@ -115,7 +119,8 @@ bun dev
 | `bun dev` | Start the development server with hot reloading |
 | `bun run build` | Type-check and build static assets to `dist` |
 | `bun run preview` | Serve the production build locally |
-| `bun test` | Run unit tests (board rules, player movement/aiming, physics) |
+| `bun run shaders` | Translate the WGSL shaders to GLSL for the fallback. Run it after every shader change |
+| `bun test` | Run unit tests (board rules, player movement/aiming, physics) and check that the GLSL is up to date |
 | `bun check` | Type-check the project |
 | `bun lint` | Lint the project |
 | `bun fmt <files>` | Format files with the style in `bunfig.toml` |
@@ -159,6 +164,8 @@ minesweeper/
 ├── docs/screenshots/          # Images used in this README
 ├── scripts/
 │   ├── build.ts               # Production build with Bun.build
+│   ├── shaders.ts             # Translates WGSL to GLSL for the WebGL fallback
+│   ├── shader-sources.ts      # Reads and hashes the WGSL sources
 │   └── preview.ts             # Static server for the production build
 ├── src/
 │   ├── main.ts                # Boot flow, UI panels, pointer lock, settings, and render loop
@@ -171,6 +178,8 @@ minesweeper/
 │   ├── physics.ts             # Verlet cloth flags, throws, springy poles, and blast-torn signs
 │   ├── physics.test.ts        # Unit tests for flag and sign physics
 │   ├── renderer.ts            # WebGPU setup, load-time baking passes, and frame rendering
+│   ├── webgl.ts               # The parts of WebGPU the renderer uses, on top of WebGL 2
+│   ├── webgl.test.ts          # Checks that webgl.json matches the WGSL shaders
 │   ├── mesh.ts                # Procedural geometry (tubes, plaques, SDF surface nets)
 │   ├── terrain.ts             # Clifftop heightfield, noise textures, and polar terrain mesh
 │   ├── effects.ts             # Cut clippings, explosion debris, seeds, pollen, and smoke puffs
@@ -187,7 +196,8 @@ minesweeper/
 │       ├── grass.wgsl         # Instanced grass blades, wind, player parting, cutting waves
 │       ├── mesh.wgsl          # Scythe, gloves, cloth flags, stencil signs, and props
 │       ├── particles.wgsl     # Closed-form debris bursts and smoke puffs
-│       └── post.wgsl          # Bloom, light shafts, motion blur, shockwave, ACES tonemapping
+│       ├── post.wgsl          # Bloom, light shafts, motion blur, shockwave, ACES tonemapping
+│       └── webgl.json         # Generated GLSL for the WebGL fallback
 ├── bunfig.toml                # Formatter settings
 ├── cloudflare.config.ts       # Cloudflare Workers deployment config
 ├── index.html                 # Entry HTML and UI markup

@@ -182,7 +182,9 @@ fn landHeight(p: vec2f) -> f32 {
 struct Count { verts: u32, trees: atomic<u32>, firstVert: u32, firstTree: u32 }
 @group(1) @binding(2) var<storage, read_write> count: Count;
 
-@compute @workgroup_size(8, 8) fn plant(@builtin(global_invocation_id) id: vec3u) {
+/// The tree that grows in one cell of the grids. Its size is 0 where none can.
+fn grow(id: vec3u) -> Tree {
+  let none = Tree(vec3f(0.0), 0.0, 0.0, 0.0, 0.0, 0.0);
   // Rings of grids: tufts on the meadow, single trees, then small groups of trees.
   let gap = array<f32, 4>(1.9, 5.2, 9.0, 15.0)[id.z];
   let inner = array<f32, 4>(43.0, 60.0, 1240.0, 2150.0)[id.z];
@@ -191,16 +193,16 @@ struct Count { verts: u32, trees: atomic<u32>, firstVert: u32, firstTree: u32 }
   let g = pcg4(vec4u(id, 77u));
   let p = (vec2f(id.xy) + h.xy - f32(TREE_GRID) * 0.5) * gap;
   let r = length(p);
-  if (r < inner || r > outer) { return; }
+  if (r < inner || r > outer) { return none; }
   let land = reliefAt(p);
   let y = terrainY(p);
   let ny = sqrt(max(0.0, 1.0 - dot(land.xy, land.xy)));
-  if (y < SEA + 5.0) { return; }
+  if (y < SEA + 5.0) { return none; }
   let wood = forest(p, y, ny);
   let grassy = id.z == 0u;
   if (grassy) {
-    if (wood > 0.25 + 0.5 * h.z || ny < 0.72 || h.w < smoothstep(150.0, 330.0, r)) { return; }
-  } else if (wood < h.z * 0.7 + 0.04) { return; }
+    if (wood > 0.25 + 0.5 * h.z || ny < 0.72 || h.w < smoothstep(150.0, 330.0, r)) { return none; }
+  } else if (wood < h.z * 0.7 + 0.04) { return none; }
 
   let tall = mix(7.0, 14.0, g.x * g.x);
   var size = tall * mix(0.42, 1.0, smoothstep(0.1, 0.75, wood)) * mix(0.55, 1.0, smoothstep(0.45, 0.8, ny));
@@ -211,7 +213,7 @@ struct Count { verts: u32, trees: atomic<u32>, firstVert: u32, firstTree: u32 }
   let top = vec3f(p.x, y + size + 4.0, p.y);
   for (var i = 1; i < 40; i++) {
     let q = mix(top, eye, f32(i) / 41.0);
-    if (terrainY(q.xz) > q.y + 3.0) { return; }
+    if (terrainY(q.xz) > q.y + 3.0) { return none; }
   }
   // Round crowns fill the jungle. Umbrella crowns stand mostly in the open.
   var kind = floor(g.y * 6.0);
@@ -223,12 +225,26 @@ struct Count { verts: u32, trees: atomic<u32>, firstVert: u32, firstTree: u32 }
   // The terrain mesh rounds off sharp crests, so roots go down to where it passes.
   let e = r * select(0.008, 0.022, LITE);
   let crest = max(0.0, y - 0.25 * (terrainY(p + vec2f(e, 0.0)) + terrainY(p - vec2f(e, 0.0)) + terrainY(p + vec2f(0.0, e)) + terrainY(p - vec2f(0.0, e))));
-  if (crest > size) { return; }
+  if (crest > size) { return none; }
   let sink = crest + size * select(0.3 * smoothstep(0.35, 0.8, wood), 0.0, grassy);
+  return Tree(vec3f(p.x, y - sink, p.y), size, kind, g.w, reliefAt(p + F.sun.xz * size * 0.6).z, land.w);
+}
+
+@compute @workgroup_size(8, 8) fn plant(@builtin(global_invocation_id) id: vec3u) {
+  let tree = grow(id);
+  if (tree.size <= 0.0) { return; }
   let i = atomicAdd(&count.trees, 1u);
   if (i >= arrayLength(&planted)) {
     atomicSub(&count.trees, 1u);
     return;
   }
-  planted[i] = Tree(vec3f(p.x, y - sink, p.y), size, kind, g.w, reliefAt(p + F.sun.xz * size * 0.6).z, land.w);
+  planted[i] = tree;
+}
+
+/// The same for WebGL, which has no compute: a pixel per cell, with the grids stacked.
+struct Seedling { @location(0) a: vec4f, @location(1) b: vec4f }
+@fragment fn plantGL(in: FullOut) -> Seedling {
+  let at = vec2u(in.pos.xy);
+  let tree = grow(vec3u(at.x, at.y % TREE_GRID, at.y / TREE_GRID));
+  return Seedling(vec4f(tree.pos, tree.size), vec4f(tree.kind, tree.tint, tree.sun, tree.sky));
 }

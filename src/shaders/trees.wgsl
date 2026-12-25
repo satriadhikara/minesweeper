@@ -155,8 +155,9 @@ struct TreeOut {
   return o;
 }
 
-struct TreePaint { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 }
-@fragment fn treeFS(in: TreeOut) -> TreePaint {
+/// `level` counts the samples covered, 0 to 4.
+struct Painted { color: vec3f, level: u32 }
+fn paint(in: TreeOut) -> Painted {
   let nt = textureSample(normalT, clampS, in.uv);
   let lt = textureSample(lookT, clampS, in.uv);
   let T = trees[in.id];
@@ -192,6 +193,16 @@ struct TreePaint { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 }
   var c = alb * sun * (sat(nl * 0.88 + 0.12) + through * vec3f(1.35, 1.2, 0.5));
   c += alb * ambient(n) * T.sky * mix(0.22, 1.15, look.x);
   c += SUN * T.sun * pow(sat(dot(n, normalize(L + view))), 22.0) * 0.012 * look.x;
-  let mask = array<u32, 5>(0u, 1u, 9u, 11u, 15u)[min(level, 4u)];
-  return TreePaint(vec4f(fog(c, in.world), dot(in.world - F.cam.xyz, F.fwd.xyz)), mask);
+  return Painted(fog(c, in.world), min(level, 4u));
+}
+struct TreePaint { @location(0) color: vec4f, @builtin(sample_mask) mask: u32 }
+@fragment fn treeFS(in: TreeOut) -> TreePaint {
+  let q = paint(in);
+  let mask = array<u32, 5>(0u, 1u, 9u, 11u, 15u)[q.level];
+  return TreePaint(vec4f(q.color, dot(in.world - F.cam.xyz, F.fwd.xyz)), mask);
+}
+/// WebGL cannot set the mask, but turns alpha into coverage. That alpha is not stored.
+@fragment fn treeGL(in: TreeOut) -> @location(0) vec4f {
+  let q = paint(in);
+  return vec4f(q.color, f32(q.level) / 4.0);
 }
