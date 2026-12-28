@@ -499,7 +499,7 @@ export class Game {
       const k = (...c: string[]) => (c.some((x) => this.keys.has(x)) ? 1 : 0)
       const { move, run } = this.stick
       this.player.update(this.board, dt, [
-        k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + move[0], k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp') + move[1],
+        k('KeyD') - k('KeyA') + move[0], k('KeyS') - k('KeyW') + move[1],
       ], run || !!k('ShiftLeft', 'ShiftRight'))
       if (this.player.stride - this.lastStep > 1.45) {
         this.lastStep = this.player.stride

@@ -69,6 +69,9 @@ function hints(list: [string, string][]) {
   $('keys').classList.remove('faint')
 }
 
+/** How fast the arrow keys turn the view, in mouse pixels per second. */
+const KEY_LOOK = 900
+
 async function boot() {
   // Follows the last thing used, so a tablet with a mouse can switch at any time.
   let touch = matchMedia('(pointer: coarse)').matches
@@ -166,7 +169,7 @@ async function boot() {
     if (mode === 'ground') {
       hints(touch
         ? [['Left thumb', 'walk'], ['Right thumb', 'look']]
-        : [['Click', 'cut'], ['Right click', 'flag'], ['W A S D', 'walk'], ['Tab', 'view from the sky'], ['Esc', 'pause and menu']])
+        : [['Click', 'cut'], ['Right click', 'flag'], ['W A S D', 'walk'], ['Mouse or arrows', 'look'], ['Tab', 'view from the sky'], ['Esc', 'pause and menu']])
       if (cuts > 6) $('keys').classList.add('faint')
     } else if (mode === 'sky' && live) hints(touch
       ? [['Tap an open plot', 'to land there']]
@@ -287,7 +290,7 @@ async function boot() {
       return
     }
     if (game.mode === 'ground' && !e.metaKey && !e.ctrlKey) {
-      if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault()
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault()
       game.keys.add(e.code)
     }
   })
@@ -344,7 +347,12 @@ async function boot() {
     if (!running) return
     const gap = (now - last) / 1000
     last = now
-    game.frame(Math.min(gap, 0.05))
+    const dt = Math.min(gap, 0.05)
+    // Windows and Linux ignore a touchpad while a key is held, so the arrows can look around as you walk.
+    const held = (key: string) => Number(game.keys.has(key))
+    const lx = held('ArrowRight') - held('ArrowLeft'), ly = held('ArrowDown') - held('ArrowUp')
+    if (lx || ly) game.look(lx * KEY_LOOK * dt, ly * KEY_LOOK * dt, sensitivity)
+    game.frame(dt)
     // Lower the resolution when frames keep arriving late. Longer gaps mean a hidden page.
     if (gap < 1) {
       frames++

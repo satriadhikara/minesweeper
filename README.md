@@ -137,7 +137,8 @@ Pick any plot from the sky to start—the first cut is always safe and opens a c
 | `Left Click` | Cut the targeted plot |
 | `Left Click` (on a number) | Chord/sweep all unflagged neighbors once enough flags surround it |
 | `Right Click` | Plant or remove a flag |
-| `W` `A` `S` `D` / `Arrow Keys` | Walk |
+| `W` `A` `S` `D` | Walk |
+| `Mouse` / `Arrow Keys` | Look around (use the arrows with a touchpad, which Windows and Linux usually ignore while a key is held) |
 | `Shift` | Run |
 | `Tab` | Switch between ground view and sky view (click any open plot to land there) |
 | `Esc` | Pause, settings (look speed, graphics, sound), new field, and main menu |
