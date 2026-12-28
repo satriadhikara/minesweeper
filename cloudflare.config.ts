@@ -6,7 +6,5 @@ export default defineConfig({
     name: 'minesweeper',
     compatibilityDate: '2026-12-24',
     domains: ['minesweeper.satriadhikara.com'],
-    // Pull request previews are served on workers.dev.
-    previewUrls: true,
   },
 })

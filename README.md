@@ -219,8 +219,6 @@ bun run deploy
 
 Pushes to `main` also deploy by themselves through [GitHub Actions](.github/workflows/deploy.yml), after lint, tests and the build pass. This needs two repository secrets: `CLOUDFLARE_API_TOKEN` (made from the **Edit Cloudflare Workers** template) and `CLOUDFLARE_ACCOUNT_ID`.
 
-Pull requests from this repository get a preview deployment, named `pr-<number>`, which leaves the live site alone.
-
 Asset paths are relative, so you can also run `bun run build` and host the `dist` folder on any static file host.
 
 ## Contributing
