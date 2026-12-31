@@ -178,7 +178,8 @@ async function boot() {
       ? [['Tap a plot', 'to cut it first']]
       : [['Click a plot', 'to cut it first'], ['Esc', 'pause and menu']])
     else hints([])
-    if (mode === 'thrown' || mode === 'rise') document.exitPointerLock()
+    // Browsers on iPhones have no pointer lock, so there the function itself is missing.
+    if (mode === 'thrown' || mode === 'rise') document.exitPointerLock?.()
     sync()
   }
 
